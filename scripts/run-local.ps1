@@ -25,6 +25,13 @@ if (Get-NetTCPConnection -State Listen -LocalPort $gamePort -ErrorAction Silentl
 }
 $lock = [IO.File]::Open("$logs/game-run.lock", 'OpenOrCreate', 'ReadWrite', 'None')
 try {
+    $imported = Get-ChildItem -LiteralPath "$root/client/.godot/imported" -Filter 'quanzhen-courtyard.png-*.ctex' -ErrorAction SilentlyContinue
+    if (!$imported) {
+        & $godot.FullName --headless --path "$root/client" --editor --import --log-file "$logs/game-import.log"
+        if ($LASTEXITCODE) { throw "Godot import failed. See $logs/game-import.log" }
+        $imported = Get-ChildItem -LiteralPath "$root/client/.godot/imported" -Filter 'quanzhen-courtyard.png-*.ctex' -ErrorAction SilentlyContinue
+        if (!$imported) { throw "Courtyard texture was not imported. See $logs/game-import.log" }
+    }
     $job = Start-Process -FilePath wsl.exe -ArgumentList @('-d',('"' + $Distro + '"'),'--cd',('"' + $wslRoot + '"'),'--exec',
         'bash','scripts/start-services.sh',"$gamePort","$mockPort",$databaseName) -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput "$logs/game-services.log" -RedirectStandardError "$logs/game-services-error.log"
