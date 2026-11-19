@@ -1,0 +1,57 @@
+{
+  "model": "qwen2.5:1.5b",
+  "digest": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+  "ollama_version": "0.24.0",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "trials_per_variant": 3,
+  "completed_repeats": 3,
+  "warmup": {
+    "case": "greet",
+    "repeat": 0,
+    "memory": true,
+    "expected": "reply",
+    "actual": "reply",
+    "outcome": "valid",
+    "ms": 3336.646,
+    "action_correct": true,
+    "recall": "",
+    "reply": "欢迎来到我的世界，初学者！"
+  },
+  "adapter_sha256": "96a332e8cf6824132f51f0084d1faaa1ead266d121a8117e256b0be4929e7968",
+  "total": 60,
+  "valid": 58,
+  "outcomes": {
+    "valid": 58,
+    "timeout": 1,
+    "invalid": 1,
+    "unavailable": 0
+  },
+  "action_correct": 43,
+  "by_action": {
+    "reply": {
+      "correct": 43,
+      "total": 45
+    },
+    "get_training_status": {
+      "correct": 0,
+      "total": 12
+    },
+    "request_trial_token": {
+      "correct": 0,
+      "total": 3
+    }
+  },
+  "recall": {
+    "true": {
+      "correct": 5,
+      "total": 12
+    },
+    "false": {
+      "correct": 0,
+      "total": 12
+    }
+  },
+  "p50_ms": 1179.587,
+  "p95_ms": 1781.142,
+  "p99_ms": 2674.241
+}

@@ -1,0 +1,286 @@
+{
+  "time_utc": "2026-11-19T03:06:51.252951+00:00",
+  "host_cpu": "AMD Ryzen 7 H 255 w/ Radeon 780M Graphics",
+  "kernel": "6.6.114.1-microsoft-standard-WSL2",
+  "python": "3.10.12",
+  "connections": 48,
+  "warmup_seconds": 2,
+  "measurement_seconds": 6,
+  "repeats": 3,
+  "mixed_mock_delay_ms": 350,
+  "cases": [
+    {
+      "run": "status250-chat0-r1",
+      "planned_status": 1500,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 250,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 1500,
+        "launched": 1500,
+        "ok": 1500,
+        "goodput_qps": 250.0,
+        "p50_ms": 2.2870409999988794,
+        "p95_ms": 2.9340310000005587,
+        "p99_ms": 3.3634209999995335,
+        "outcomes": {
+          "ok": 1500
+        }
+      }
+    },
+    {
+      "run": "status250-chat0-r2",
+      "planned_status": 1500,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 250,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 1500,
+        "launched": 1500,
+        "ok": 1500,
+        "goodput_qps": 250.0,
+        "p50_ms": 2.5937830000017925,
+        "p95_ms": 3.6252040000022134,
+        "p99_ms": 4.820519000002577,
+        "outcomes": {
+          "ok": 1500
+        }
+      }
+    },
+    {
+      "run": "status250-chat0-r3",
+      "planned_status": 1500,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 250,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 1500,
+        "launched": 1500,
+        "ok": 1500,
+        "goodput_qps": 250.0,
+        "p50_ms": 2.3960469999977363,
+        "p95_ms": 3.480441000000667,
+        "p99_ms": 4.586230000001024,
+        "outcomes": {
+          "ok": 1500
+        }
+      }
+    },
+    {
+      "run": "status1000-chat0-r1",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 6000,
+        "launched": 5004,
+        "ok": 5004,
+        "goodput_qps": 834.0,
+        "p50_ms": 112.77621900000412,
+        "p95_ms": 137.54694800000067,
+        "p99_ms": 143.98721700000294,
+        "outcomes": {
+          "client_drop": 996,
+          "ok": 5004
+        }
+      }
+    },
+    {
+      "run": "status1000-chat0-r2",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 6000,
+        "launched": 4319,
+        "ok": 4319,
+        "goodput_qps": 719.833,
+        "p50_ms": 131.66782400000443,
+        "p95_ms": 162.0706660000053,
+        "p99_ms": 172.06412400000204,
+        "outcomes": {
+          "client_drop": 1681,
+          "ok": 4319
+        }
+      }
+    },
+    {
+      "run": "status1000-chat0-r3",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 6000,
+        "launched": 4652,
+        "ok": 4652,
+        "goodput_qps": 775.333,
+        "p50_ms": 122.63311099999896,
+        "p95_ms": 134.3799280000013,
+        "p99_ms": 138.43150299999252,
+        "outcomes": {
+          "client_drop": 1348,
+          "ok": 4652
+        }
+      }
+    },
+    {
+      "run": "status2500-chat0-r1",
+      "planned_status": 15000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 2500,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 15000,
+        "launched": 4522,
+        "ok": 4522,
+        "goodput_qps": 753.667,
+        "p50_ms": 126.08437000000094,
+        "p95_ms": 139.67988400000309,
+        "p99_ms": 149.69751200000303,
+        "outcomes": {
+          "client_drop": 10478,
+          "ok": 4522
+        }
+      }
+    },
+    {
+      "run": "status2500-chat0-r2",
+      "planned_status": 15000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 2500,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 15000,
+        "launched": 4533,
+        "ok": 4533,
+        "goodput_qps": 755.5,
+        "p50_ms": 126.1753619999979,
+        "p95_ms": 139.68187500000795,
+        "p99_ms": 145.35173299999826,
+        "outcomes": {
+          "client_drop": 10467,
+          "ok": 4533
+        }
+      }
+    },
+    {
+      "run": "status2500-chat0-r3",
+      "planned_status": 15000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 2500,
+      "rate_chat": 0,
+      "status": {
+        "scheduled": 15000,
+        "launched": 4468,
+        "ok": 4468,
+        "goodput_qps": 744.667,
+        "p50_ms": 125.09745100000202,
+        "p95_ms": 145.20437200000913,
+        "p99_ms": 147.03035700000555,
+        "outcomes": {
+          "client_drop": 10532,
+          "ok": 4468
+        }
+      }
+    },
+    {
+      "run": "status1000-chat2-r1",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 2,
+      "status": {
+        "scheduled": 6000,
+        "launched": 4520,
+        "ok": 4520,
+        "goodput_qps": 753.333,
+        "p50_ms": 123.68948099999955,
+        "p95_ms": 146.4329020000008,
+        "p99_ms": 150.21381600000439,
+        "outcomes": {
+          "client_drop": 1480,
+          "ok": 4520
+        }
+      },
+      "chat": {
+        "scheduled": 12,
+        "launched": 12,
+        "ok": 12,
+        "goodput_qps": 2.0,
+        "p50_ms": 495.29258600000503,
+        "p95_ms": 501.9294850000051,
+        "p99_ms": 501.9294850000051,
+        "outcomes": {
+          "ok": 12
+        }
+      }
+    },
+    {
+      "run": "status1000-chat2-r2",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 2,
+      "status": {
+        "scheduled": 6000,
+        "launched": 4078,
+        "ok": 4078,
+        "goodput_qps": 679.667,
+        "p50_ms": 138.6403449999989,
+        "p95_ms": 166.8103200000104,
+        "p99_ms": 171.33702000000994,
+        "outcomes": {
+          "client_drop": 1922,
+          "ok": 4078
+        }
+      },
+      "chat": {
+        "scheduled": 12,
+        "launched": 12,
+        "ok": 12,
+        "goodput_qps": 2.0,
+        "p50_ms": 527.8143050000068,
+        "p95_ms": 540.2423329999948,
+        "p99_ms": 540.2423329999948,
+        "outcomes": {
+          "ok": 12
+        }
+      }
+    },
+    {
+      "run": "status1000-chat2-r3",
+      "planned_status": 6000,
+      "scheduler_overrun_ms": 0.0,
+      "rate_status": 1000,
+      "rate_chat": 2,
+      "status": {
+        "scheduled": 6000,
+        "launched": 5025,
+        "ok": 5025,
+        "goodput_qps": 837.5,
+        "p50_ms": 112.39521499999228,
+        "p95_ms": 134.80969099998674,
+        "p99_ms": 143.023836999987,
+        "outcomes": {
+          "client_drop": 975,
+          "ok": 5025
+        }
+      },
+      "chat": {
+        "scheduled": 12,
+        "launched": 12,
+        "ok": 12,
+        "goodput_qps": 2.0,
+        "p50_ms": 481.62647699999184,
+        "p95_ms": 491.9249749999892,
+        "p99_ms": 491.9249749999892,
+        "outcomes": {
+          "ok": 12
+        }
+      }
+    }
+  ]
+}
