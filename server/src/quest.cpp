@@ -2,7 +2,14 @@
 #include "request_control.hpp"
 
 #include <sqlite3.h>
+#if defined(_WIN32)
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h>
+#else
 #include <sys/random.h>
+#endif
 
 #include <array>
 #include <cerrno>
@@ -111,6 +118,14 @@ private:
 
 std::string make_token() {
     std::array<unsigned char, 16> bytes{};
+#if defined(_WIN32)
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        throw std::runtime_error("BCryptGenRandom failed");
+    }
+#elif defined(__APPLE__)
+    arc4random_buf(bytes.data(), bytes.size());
+#else
     std::size_t offset = 0;
     while (offset < bytes.size()) {
         const auto count = getrandom(bytes.data() + offset, bytes.size() - offset, 0);
@@ -120,6 +135,7 @@ std::string make_token() {
         offset += static_cast<std::size_t>(count);
     }
 
+#endif
     constexpr char digits[] = "0123456789abcdef";
     std::string token;
     token.reserve(bytes.size() * 2);

@@ -2,7 +2,7 @@
 
 ## 当前实现
 
-Godot 到 C++ 使用 TCP 长度帧。Linux C++17 服务用单线程 LT epoll 维护连接、输入输出缓冲和截止时间，通过 eventfd 接收两个 Agent 工作者及独立 SQLite 工作者的结果。事件循环只处理网络和调度。连接用独立编号关联回包，旧连接的任务完成后不会写入后来的连接。定时器用按截止时间排序的集合，连接空闲上限 30 秒。SIGINT 和 SIGTERM 触发停止接单、限时排空和退出。
+Godot 到 C++ 使用 TCP 长度帧。C++ Reactor 的共享事件循环负责连接、输入输出缓冲、截止时间和调度。Linux 通过 LT epoll 与 eventfd 监听套接字并接收后台完成事件。Windows 和 macOS 用 Boost.Asio 监听套接字，并把 Agent 与 SQLite 工作者的完成事件投递回事件循环。连接用独立编号关联回包，旧连接的任务完成后不会写入后来的连接。定时器用按截止时间排序的集合，连接空闲上限 30 秒。终端的 Ctrl+C 触发停止接单、限时排空和退出。Linux 和 macOS 也处理 SIGTERM，Windows 控制台支持 Ctrl+Break。
 
 C++ 用复用的 gRPC channel 调用 Python 的 `DecideNextAction`。Python 可返回台词或提议工具。C++ 校验 NPC 权限和试练进度，提交业务与重放结果，再把工具结果交回 Python 生成台词。一次聊天最多进行两次 RPC 和一次工具执行。如果第二次 RPC 失败，SQLite 中的确定性回复与已提交的试帖可以恢复。记忆按玩家与 NPC 隔离，只向 Agent 提供最近四轮，重放表单独记录请求参数与结果。
 
@@ -26,22 +26,15 @@ C++ 用复用的 gRPC channel 调用 Python 的 `DecideNextAction`。Python 可�
 
 ## 验证与启动
 
-构建脚本会编译 C++、生成 C++ 与 Python Protobuf 绑定，并执行 CTest。在 PowerShell 的项目根目录运行：
+从 [README](../README.md#本地运行) 选择对应平台的构建和直接启动命令。CMake 在构建时生成 C++ 与 Python 的 Protobuf 绑定。日常运行使用离线 Mock。
 
-```powershell
-wsl.exe -d Ubuntu-22.04 --exec bash scripts/build-local.sh
-pwsh -NoProfile -File .\scripts\run-local.ps1 -Headless
-```
-
-CTest 覆盖半帧与合帧、超限帧、任务全流程、并发试帖唯一、重复请求、重启恢复、记忆隔离、慢 RPC 与状态查询并行、超时、过载、断线取消、Agent 退出及恢复。旧版探活断言和模型适配器使用独立测试。Godot 已接入院内任务与切磋，保留命令行探活。另用 `run-local.ps1 -QuestSmoke` 测试客户端任务流程。
-
-依赖已放在 D 盘的项目目录下。需要重装 gRPC 时，可在现有 Ubuntu 22.04 的项目根目录运行 `bash scripts/rpc-setup.sh`。脚本只下载并提取到 `.local/`，无需 apt 系统安装。Python 使用 `grpcio==1.76.0`，因为 Ubuntu 的 Python gRPC 1.30.2 在这台 WSL 启动服务时卡住。C++ 使用可与其互通的 Ubuntu 包。日常启动使用本地 Mock。
+CTest 覆盖半帧与合帧、超限帧、任务全流程、并发试帖唯一、重复请求、重启恢复、记忆隔离、慢 RPC 与状态查询并行、超时、过载、断线取消、Agent 退出及恢复、停机排空。探活与模型适配器分别运行。Godot 可通过命令行探活、验证任务和恢复存档。
 
 ## 可选真实模型
 
 真实模型需要用户提供一个支持 OpenAI 兼容 `chat/completions` JSON 模式的服务。默认运行不读取模型配置。启用后，当前 NPC、任务阶段、消息和同一 NPC 最近四轮会发送给所配置的服务，并可能计费。模型不接收服务器持有的会话令牌或试帖字段。
 
-在 WSL 项目根目录准备下列变量，然后使用 `agent/rpc_server.py --mode model` 启动 Python 服务。密钥仅保留在进程环境中。
+在项目根目录准备下列变量，然后使用 `agent/rpc_server.py --mode model` 启动 Python 服务。密钥仅保留在进程环境中。
 
 | 变量 | 值 |
 |---|---|
@@ -50,16 +43,6 @@ CTest 覆盖半帧与合帧、超限帧、任务全流程、并发试帖唯一�
 | `ZHONGNAN_MODEL_API_KEY` | 本地终端环境中的密钥 |
 | `ZHONGNAN_AGENT_TIMEOUT_MS` | 可给 C++ 设置每次聊天 RPC 的时间，范围 100–8000 毫秒，Mock 默认 500，外部模型可先用 5000 |
 
-在 WSL 项目根目录的两个终端分别运行以下命令。它们使用回环地址与项目内数据库。第一条会按你配置的服务发送模型请求，仅在选择供应商并确认要启用后执行。
+沿用 README 的直接启动命令，将 Python 服务从 `--mode mock` 改为 `--mode model`。在启动 C++ 服务的终端设置 `ZHONGNAN_AGENT_TIMEOUT_MS`，并将数据库路径改为 `build/model-demo.sqlite3`。模型模式会将对话发送到所配置的地址。
 
-```bash
-source scripts/rpc-env.sh
-python3 -B agent/rpc_server.py --mode model --port 17861
-```
-
-```bash
-source scripts/rpc-env.sh
-ZHONGNAN_AGENT_TIMEOUT_MS=5000 build/server/zhongnan_server 17860 17861 build/model-demo.sqlite3
-```
-
-当前模型适配器用本机 HTTP 测试替身验证了请求与响应解析、工具白名单及超时行为。外部模型和供应商兼容性尚待实际选择后验收。[本机负载与模型评测](../benchmarks/README.md) 保存独立的性能测量和原始记录。
+模型适配器用本机 HTTP 测试替身验证请求与响应解析、工具白名单及超时行为。实际测过的模型、负载条件与原始结果见 [本机负载与模型评测](../benchmarks/README.md)。

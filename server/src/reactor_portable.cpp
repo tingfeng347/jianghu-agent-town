@@ -1,0 +1,172 @@
+#include "reactor_platform.hpp"
+
+#include <utility>
+
+#include <boost/asio.hpp>
+#include <atomic>
+#include <csignal>
+#include <deque>
+#include <optional>
+#include <unordered_map>
+
+namespace zhongnan {
+namespace {
+namespace asio = boost::asio;
+using Tcp = asio::ip::tcp;
+using ErrorCode = boost::system::error_code;
+
+bool retryable(const ErrorCode& error) {
+    return error == asio::error::would_block || error == asio::error::try_again ||
+           error == asio::error::interrupted;
+}
+
+class PortablePlatform final : public ReactorPlatform {
+public:
+    explicit PortablePlatform(std::uint16_t port)
+        : listener_(context_), signals_(context_, SIGINT, SIGTERM) {
+#if defined(_WIN32) && defined(SIGBREAK)
+        signals_.add(SIGBREAK);
+#endif
+        listener_.open(Tcp::v4());
+#ifndef _WIN32
+        listener_.set_option(asio::socket_base::reuse_address(true));
+#endif
+        listener_.bind(Tcp::endpoint(asio::ip::address_v4::loopback(), port));
+        listener_.listen(128);
+        arm_listener();
+        signals_.async_wait([this](const ErrorCode& error, int) {
+            if (!error) ready_.push_back({shutdown_key, false, false, false});
+        });
+    }
+
+    int wait(ReadyEvent* events, std::chrono::milliseconds timeout) override {
+        context_.restart();
+        if (ready_.empty()) {
+            if (timeout.count() > 0) context_.run_one_for(timeout);
+            else context_.poll_one();
+        }
+        int count = 0;
+        while (count < event_batch_size) {
+            if (ready_.empty() && context_.poll_one() == 0) break;
+            if (ready_.empty()) continue;
+            events[count++] = ready_.front();
+            ready_.pop_front();
+        }
+        return count;
+    }
+
+    bool accept(std::uint64_t key, bool keep) override {
+        if (accept_error_) throw boost::system::system_error(accept_error_, "accept");
+        if (!accepted_) return false;
+        if (keep) {
+            accepted_->non_blocking(true);
+            clients_.try_emplace(key, std::move(*accepted_));
+            arm_read(key);
+        }
+        accepted_.reset();
+        arm_listener();
+        return true;
+    }
+
+    void close(std::uint64_t key) override {
+        auto client = clients_.find(key);
+        ErrorCode ignored;
+        // Finish the send half before releasing a socket with an outstanding read wait.
+        client->second.socket.shutdown(Tcp::socket::shutdown_send, ignored);
+        clients_.erase(client);
+    }
+    void stop_listening() override {
+        listener_.close();
+        accepted_.reset();
+    }
+
+    void want_write(std::uint64_t key, bool enabled) override {
+        auto& client = clients_.at(key);
+        client.write_enabled = enabled;
+        arm_write(key, client);
+    }
+
+    std::ptrdiff_t receive(std::uint64_t key, char* data, std::size_t size) override {
+        ErrorCode error;
+        const auto n = clients_.at(key).socket.read_some(asio::buffer(data, size), error);
+        if (error && !retryable(error)) return -1;
+        arm_read(key);
+        return static_cast<std::ptrdiff_t>(n);
+    }
+
+    std::ptrdiff_t send(std::uint64_t key, const char* data, std::size_t size) override {
+        ErrorCode error;
+        auto& client = clients_.at(key);
+        const auto n = client.socket.write_some(asio::buffer(data, size), error);
+        if (error && !retryable(error)) return -1;
+        arm_write(key, client);
+        return static_cast<std::ptrdiff_t>(n);
+    }
+
+    void wake() override {
+        if (wake_posted_.exchange(true)) return;
+        asio::post(context_, [this] {
+            wake_posted_.store(false);
+            ready_.push_back({wakeup_key, false, false, false});
+        });
+    }
+
+private:
+    struct Client {
+        explicit Client(Tcp::socket socket) : socket(std::move(socket)) {}
+        Tcp::socket socket;
+        bool write_enabled = false;
+        bool write_pending = false;
+    };
+
+    void arm_listener() {
+        listener_.async_accept([this](const ErrorCode& error, Tcp::socket socket) {
+            if (!listener_.is_open()) return;
+            if (error == asio::error::connection_aborted) {
+                arm_listener();
+                return;
+            }
+            accept_error_ = error;
+            if (!error) accepted_.emplace(std::move(socket));
+            ready_.push_back({listener_key, true, false, false});
+        });
+    }
+
+    void arm_read(std::uint64_t key) {
+        clients_.at(key).socket.async_wait(Tcp::socket::wait_read, [this, key](const ErrorCode& error) {
+            if (clients_.count(key)) ready_.push_back({key, !error, false, bool(error)});
+        });
+    }
+
+    void arm_write(std::uint64_t key, Client& client) {
+        if (!client.write_enabled || client.write_pending) return;
+        client.write_pending = true;
+        client.socket.async_wait(Tcp::socket::wait_write, [this, key](const ErrorCode& error) {
+            auto found = clients_.find(key);
+            if (found == clients_.end()) return;
+            found->second.write_pending = false;
+            if (found->second.write_enabled) ready_.push_back({key, false, !error, bool(error)});
+        });
+    }
+
+    asio::io_context context_;
+    Tcp::acceptor listener_;
+    asio::signal_set signals_;
+    std::unordered_map<std::uint64_t, Client> clients_;
+    std::deque<ReadyEvent> ready_;
+    std::atomic<bool> wake_posted_{false};
+    std::optional<Tcp::socket> accepted_;
+    ErrorCode accept_error_;
+};
+
+}  // namespace
+
+void block_shutdown_signals() {
+    // The portable backend installs its signal handlers via Asio.
+}
+
+std::unique_ptr<ReactorPlatform> make_reactor_platform(std::uint16_t port) {
+    return std::make_unique<PortablePlatform>(port);
+}
+
+}  // namespace zhongnan

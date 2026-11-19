@@ -1,6 +1,6 @@
 # 终南山 · 全真教内院
 
-一个可本地试玩的 2D 武侠原型。玩家从全真教内院出发，向教习受教、完成三式、领取试帖，再走到练武坪和陪练弟子切磋。项目把 Godot 游戏客户端、Linux C++17 服务端与 Python Agent 连成一条可验证的链路。
+一个可本地试玩的 2D 武侠原型。玩家从全真教内院出发，向教习受教、完成三式、领取试帖，再走到练武坪和陪练弟子切磋。项目把 Godot 游戏客户端、跨平台 C++ 服务端与 Python Agent 连成一条可验证的链路。
 
 ![全真教内院，蓝衣玩家、教习和陪练弟子](docs/frontend-review/courtyard-1440.png)
 
@@ -11,52 +11,139 @@
 | 院内探索 | 俯视场景、三名原创角色、自由走动、建筑碰撞、靠近提示、键盘交谈。手札显示当前进度。 |
 | 院内任务 | 教习对话、三式顺序校验、错误反馈、请取试帖、断线重试和重启恢复。 |
 | 切磋 | 1 对 1 虚构游戏对练，含走位、出招、格挡、闪避、气力、双方体力、对手蓄势、胜负、重试和退出。胜负标记保留在当次运行。 |
-| C++ 服务端 | 非阻塞 TCP、LT epoll Reactor、长度帧解析、连接代次、截止时间、有界队列、eventfd 唤醒、关停与并发隔离。 |
+| C++ 服务端 | 非阻塞 TCP、长度帧、连接代次、截止时间、有界队列和停机排空。Linux 使用 LT epoll 与 eventfd，Windows 和 macOS 使用 Boost.Asio。 |
 | SQLite | 独立数据库工作线程、合规任务状态迁移、幂等请求、并发发帖防重、档案凭证和重启恢复。历史协议仍支持墓口验帖，当前客户端展示全真教内院。 |
 | Agent | C++ 经 gRPC/Protobuf 调用 Python。按玩家与 NPC 隔离最近四轮历史，支持查进度、发帖工具提议、回传结果和备用答复。C++ 校验并执行实际操作。 |
 | 评测 | 固定到达率压测、慢 Mock 对照、真实模型结构化输出及回忆对照。默认采用离线 Mock，常规试玩无需密钥。 |
 
 ## 本地运行
 
-准备 Windows PowerShell 7、WSL2 的 Ubuntu 22.04 x86-64、Godot 4.5.1 标准版 Windows 便携 ZIP。Linux 需要 GCC、Make、CMake 3.16+、SQLite 开发文件、Python 3.10 与 pip、curl 和 dpkg-deb。Ubuntu 对应软件包为 `build-essential`、`cmake`、`libsqlite3-dev`、`python3-pip` 和 `curl`。如果缺少这些 Ubuntu 工具，系统安装将占用 WSL 虚拟磁盘，位置取决于你的 WSL 配置。
+Agent、C++ 服务端、Godot 各占一个终端。三个终端都从仓库根目录启动，按顺序执行。Agent 使用 17861，游戏服务使用 17860，均绑定本机回环地址。默认使用离线 Mock，进度保存在 `build/local.sqlite3`，退出时先关客户端，再在两个服务终端按 Ctrl+C。
 
-在仓库根目录运行下列命令。首次构建会下载并校验 JSON 头文件、Ubuntu gRPC 依赖和 Python wheel，写入本仓库的 `.local/`，随后构建和运行后端测试。
+准备 Godot 4.5.1 标准版和 Python 3.10 以上版本，推荐 Python 3.12。Linux 桌面需要可用的中文字体，例如 Noto CJK。以下命令中的 `godot` 指已加入 PATH 的 Godot 可执行文件，也可以写完整路径。macOS 应用包内的可执行文件通常是 `/Applications/Godot.app/Contents/MacOS/Godot`。首次检出时执行一次 `godot --headless --path client --editor --import` 导入素材。 [Godot 4.5.1 下载](https://godotengine.org/download/archive/4.5.1-stable/)
 
-```powershell
-wsl.exe -d Ubuntu-22.04 --exec bash scripts/setup-local.sh
+### Windows 原生
+
+使用 MSYS2 UCRT64 的 GCC、Ninja、Boost、gRPC、Protobuf、SQLite 和 nlohmann/json。依赖安装在所选 MSYS2 目录内。本机已有项目内依赖，可以直接复用。如果在新机器搭建，在 UCRT64 终端按需安装。 [MSYS2 UCRT64 gRPC 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-grpc)
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,boost,grpc,protobuf,sqlite,nlohmann-json}
 ```
 
-从 [Godot 官方发布页](https://godotengine.org/download/archive/4.5.1-stable/)下载 Windows x86-64 标准版。解压到仓库下的 `.local/godot-4.5.1/`，该目录应直接包含 `*_console.exe`。启动脚本读取这个便携版路径，绑定本机端口 17860 和 17861。关闭窗口会停止本次服务。试玩进度写入 `build/local.sqlite3`。
+在 PowerShell 构建。把 `D:\msys64\ucrt64` 替换成实际 UCRT64 前缀。
 
 ```powershell
-pwsh -NoProfile -File .\scripts\run-local.ps1
+$ucrt = 'D:\msys64\ucrt64'
+$env:Path = "$ucrt\bin;$env:Path"
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-cache-dir -r agent/requirements-portable.txt
+cmake -S server -B build/windows-native -G Ninja "-DCMAKE_CXX_COMPILER=$ucrt/bin/g++.exe" "-DCMAKE_PREFIX_PATH=$ucrt" "-DPython3_EXECUTABLE=$PWD/.venv/Scripts/python.exe" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/windows-native --parallel
+ctest --test-dir build/windows-native --output-on-failure
 ```
 
-**操作**：WASD 或方向键走动，靠近 NPC 按 E。切磋用 J 出招、K 格挡、空格闪避、Esc 退出。输入对话时按 Esc 回到走动。 [试玩步骤](docs/quanzhen-play.md)
+构建后执行以下三组命令，分别启动离线 Agent、游戏服务和客户端。
+
+```powershell
+$env:PYTHONPATH = "$PWD/build/windows-native/rpc-python"
+.\.venv\Scripts\python.exe -B agent/rpc_server.py --mode mock --port 17861
+```
+
+```powershell
+$ucrt = 'D:\msys64\ucrt64'
+$env:Path = "$ucrt\bin;$env:Path"
+.\build\windows-native\zhongnan_server.exe 17860 17861 build/local.sqlite3
+```
+
+```powershell
+godot --path client
+```
+
+### Linux 和 macOS
+
+Linux 默认使用 epoll，macOS 使用 Boost.Asio。以下两组依赖安装命令供新环境选用，会修改本机包管理器的安装目录。已有编译环境可以从构建开始。
+
+Ubuntu 安装依赖。 [Ubuntu gRPC 软件包](https://packages.ubuntu.com/en/source/jammy/grpc)
+
+```bash
+sudo apt install build-essential cmake pkg-config python3-venv libsqlite3-dev \
+  nlohmann-json3-dev libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
+```
+
+macOS 使用已有的 Xcode Command Line Tools 和 Homebrew。 [Homebrew gRPC 软件包](https://formulae.brew.sh/formula/grpc)
+
+```bash
+brew install cmake python boost grpc protobuf nlohmann-json
+```
+
+构建和验收的命令通用。使用非默认 Homebrew 前缀时，将其传给 CMake 的 `-DCMAKE_PREFIX_PATH`。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-cache-dir -r agent/requirements-portable.txt
+cmake -S server -B build/native -DCMAKE_BUILD_TYPE=Release \
+  -DZHONGNAN_USE_BUNDLED_RPC=OFF "-DPython3_EXECUTABLE=$PWD/.venv/bin/python"
+cmake --build build/native --parallel
+ctest --test-dir build/native --output-on-failure
+```
+
+构建后分别运行。
+
+```bash
+PYTHONPATH="$PWD/build/native/rpc-python" .venv/bin/python -B agent/rpc_server.py --mode mock --port 17861
+```
+
+```bash
+./build/native/zhongnan_server 17860 17861 build/local.sqlite3
+```
+
+```bash
+godot --path client
+```
+
+### 复用本机已有的 WSL 构建
+
+已有 `.local/grpc/` 和 `build/server/` 时，分别在两个 WSL 终端启动服务，再在 Windows PowerShell 打开 Godot。
+
+```bash
+LD_LIBRARY_PATH="$PWD/.local/grpc/usr/lib/x86_64-linux-gnu" \
+PYTHONPATH="$PWD/build/rpc-python:$PWD/.local/grpc-wheel:$PWD/.local/grpc/usr/lib/python3/dist-packages" \
+python3 -B agent/rpc_server.py --mode mock --port 17861
+```
+
+```bash
+LD_LIBRARY_PATH="$PWD/.local/grpc/usr/lib/x86_64-linux-gnu" \
+./build/server/zhongnan_server 17860 17861 build/local.sqlite3
+```
+
+```powershell
+.\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --path client
+```
+
+**操作**　WASD 或方向键走动，靠近 NPC 按 E。切磋用 J 出招、K 格挡、空格闪避、Esc 退出。输入对话时按 Esc 回到走动。 [试玩步骤](docs/quanzhen-play.md)
 
 ## 架构和验收
 
 ```text
-Windows Godot ── TCP 长度帧 ── WSL C++ Reactor
-                               ├─ 有界 Agent 队列 ── gRPC ── Python Agent
-                               └─ 独立数据库队列 ── SQLite
+Godot ── TCP 长度帧 ── C++ Reactor
+                       ├─ 有界 Agent 队列 ── gRPC ── Python Agent
+                       └─ 独立数据库队列 ── SQLite
 ```
 
-从仓库根目录运行。任务测试使用隔离的凭证和数据库，两次启动分别验证从受教到切磋、以及客户端与后台服务全部退出后的档案恢复。
+CTest 覆盖任务、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
 
-```powershell
-wsl.exe -d Ubuntu-22.04 --exec bash scripts/build-local.sh
-$id = [guid]::NewGuid().ToString('N')
-pwsh -NoProfile -File .\scripts\run-local.ps1 -QuestSmoke -TestRunId $id
-pwsh -NoProfile -File .\scripts\run-local.ps1 -QuestResume -TestRunId $id
-pwsh -NoProfile -File .\scripts\run-local.ps1 -Headless
+要验证 Godot 任务与存档恢复，将 C++ 服务的数据库参数换为一份空的 `build/quest-smoke.sqlite3`。在同一份测试库和测试档案上，先跑任务测试，再重启 Agent 和 C++ 服务后跑恢复测试。每次从空测试库开始。
+
+```text
+godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
+godot --headless --path client -- --resume-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
 ```
 
 [后端协议与可选模型配置](docs/backend.md) · [交付记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
 
 ## 性能与模型评测
 
-- 本机 WSL2、48 条长连接、Release 构建、三轮共 **9,600/9,600** 条状态查询成功。**400 QPS，P95 2.98–3.26 ms，P99 3.41–4.22 ms**。同负载叠加每秒一次 350 ms 的 Mock 对话，状态查询仍为 400 QPS，P99 为 15.43–17.08 ms。统计含客户端排队，这是一档已验证负载。
+- 跨平台改动前的 WSL2 测量使用 48 条长连接与 Release 构建，三轮共 **9,600/9,600** 条状态查询成功。**400 QPS，P95 2.98–3.26 ms，P99 3.41–4.22 ms**。同负载叠加每秒一次 350 ms 的 Mock 对话，状态查询仍为 400 QPS，P99 为 15.43–17.08 ms。统计含客户端排队，这是一档已验证负载。
 - Qwen2.5 1.5B 在 Windows 本机 CPU 上实测 **58/60** 次输出格式有效，合法输出 P95 **1.78 秒**。查进度与发帖的工具选择分别为 0/12、0/3。离线 Mock 因此仍是默认试玩模式。模型往返测试独立于 C++ QPS。
 
 [方法、原始记录和复现命令](benchmarks/README.md)

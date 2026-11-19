@@ -26,7 +26,7 @@ static func box(fill: Color, edge: Color = Color.TRANSPARENT, padding: float = 0
 static func make_theme() -> Theme:
 	var result := Theme.new()
 	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif"])
+	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "sans-serif"])
 	result.default_font = font
 	result.default_font_size = 16
 	result.set_color("font_color", "Label", INK)
@@ -55,7 +55,7 @@ static func make_theme() -> Theme:
 
 static func title_font() -> SystemFont:
 	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei UI"])
+	font.font_names = PackedStringArray(["Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei UI"])
 	return font
 
 

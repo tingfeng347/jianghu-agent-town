@@ -1,12 +1,15 @@
 """Check the local C++/Mock/SQLite round-trip and clean up both child processes."""
 import argparse
-from contextlib import contextmanager, closing
+from concurrent.futures import Future, TimeoutError as StartupTimeout
+from contextlib import contextmanager, closing, suppress
+import os
 from pathlib import Path
 import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,17 +18,46 @@ from framing import read_frame, write_frame
 
 
 @contextmanager
-def running(command, *, env=None):
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env) as process:
+def running(command, *, env=None, console_group=False):
+    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" and console_group else 0
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                          env=env, creationflags=creationflags) as process:
         try:
             yield process
         finally:
             if process.poll() is None:
-                process.terminate()
+                with suppress(ProcessLookupError):
+                    process.terminate()
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    process.kill()
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    process.wait(timeout=5)
+
+
+def read_startup_line(process, timeout=8):
+    """Wait for one flushed stdout line, including on Windows pipes."""
+    result = Future()
+
+    def read_line():
+        try:
+            result.set_result(process.stdout.readline().strip())
+        except (OSError, UnicodeError, ValueError) as error:
+            result.set_exception(error)
+
+    threading.Thread(target=read_line, daemon=True).start()
+    try:
+        return result.result(timeout)
+    except StartupTimeout:
+        raise RuntimeError("service did not announce its port within the startup timeout") from None
+
+
+def read_agent_port(process):
+    greeting = read_startup_line(process)
+    if not greeting.isdecimal() or not 1 <= int(greeting) <= 65535:
+        raise RuntimeError("Agent did not announce a valid loopback port")
+    return int(greeting)
 
 
 def choose_port():
@@ -69,7 +101,7 @@ def main():
         game_port = choose_port()
         mock_command = [sys.executable, "-B", str(ROOT / "agent" / "rpc_server.py"), "--port", "0"]
         with running(mock_command) as mock:
-            agent_port = int(mock.stdout.readline())
+            agent_port = read_agent_port(mock)
             game_command = [str(options.server.resolve()), str(game_port), str(agent_port), str(database)]
             with running(game_command) as game:
                 wait_for_game(game, game_port)
