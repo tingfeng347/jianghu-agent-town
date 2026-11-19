@@ -119,8 +119,10 @@ class ChatModel:
         connection = connection_type(self.endpoint.hostname, self.port, timeout=timeout)
 
         response_socket = None
+        deadline_reached = threading.Event()
 
         def interrupt():
+            deadline_reached.set()
             active_socket = response_socket or connection.sock
             if active_socket is not None:
                 try:
@@ -143,15 +145,17 @@ class ChatModel:
                 if response.status != 200:
                     raise ModelUnavailable("Model endpoint returned an error")
                 body = response.read(MAX_BODY + 1)
+        except TimeoutError:
+            raise TimeoutError("Model deadline expired") from None
         except (OSError, http.client.HTTPException):
-            if time.monotonic() >= expires:
+            if deadline_reached.is_set() or time.monotonic() >= expires:
                 raise TimeoutError("Model deadline expired") from None
             raise ModelUnavailable("Model connection failed") from None
         finally:
             timer.cancel()
             connection.close()
 
-        if time.monotonic() >= expires:
+        if deadline_reached.is_set() or time.monotonic() >= expires:
             raise TimeoutError("Model deadline expired")
         if len(body) > MAX_BODY:
             raise InvalidModelOutput("Model response too large")

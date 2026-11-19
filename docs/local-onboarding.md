@@ -7,7 +7,8 @@
 | Linux 开发 | 现有 WSL2 Ubuntu 22.04，GCC 11.4，Python 3.10.12 |
 | C++ 构建 | D 盘项目目录 `.local/cmake/` 的 CMake/CTest 3.31.10，GNU Make |
 | 协议与存储 | nlohmann/json v3.11.3 单头文件位于 `.local/include/`。SQLite 3.37.2 开发文件提取到 `.local/sqlite3/`，链接现有 Ubuntu 的运行库 |
-| Godot | Windows 便携版 4.5.1。归档 SHA-256 已和官方发布记录比对。启动脚本把 Godot 的用户数据指向 `.local/godot-appdata/` |
+| Godot | Windows 便携版 4.5.1。归档 SHA-256 已和官方发布记录比对。既有本地验证使用 `.local/godot-appdata/` 保存测试用户数据 |
+| Windows 原生后端 | UCRT64 构建输出在 `build/windows-native/`，运行库前缀在 `.local/windows-deps/prefix/ucrt64/`，Python 环境在 `.local/portable-venv/` |
 | 原版 Python 后端 | 本机已有的 Python 3.12.14。Windows 虚拟环境和 uv 缓存在 `.local/`。安装原版依赖并单独补齐 `huggingface-hub==0.36.2`，它是 `hello-agents==0.2.9` 当前导入路径需要的模块，原版 requirements 未直接列出 |
 
 新增依赖下载、解压、测试数据和构建产物均在项目目录下。WSL 继续使用原有发行版。Godot 日志里的 Windows 根证书库提示出现在本地验证中，未影响回环 TCP 和 HTTP。原版场景还报告了资源 UID 回退、个别 NPC 缺交互提示节点和退出资源警告。
@@ -26,12 +27,12 @@
 | 目录 | 从这里读 |
 |---|---|
 | `client/` | `main.gd` 负责地图、对话和任务手札。 `game_connection.gd` 实现 TCP 长度帧和档案重连 |
-| `server/` | `src/reactor.cpp` 按帧收发并控制连接，`src/main.cpp` 调度请求，`src/quest.cpp` 负责 SQLite 任务与记忆 |
+| `server/` | `src/reactor_core.cpp` 按帧收发并控制连接，`src/reactor.cpp` 和 `src/reactor_portable.cpp` 分别接入 epoll 和 Boost.Asio，`src/main.cpp` 调度请求，`src/quest.cpp` 负责 SQLite 任务与记忆 |
 | `agent/` | `rpc_server.py` 提供 gRPC Mock 和模型模式。`framing.py` 提供游戏 TCP 测试工具的帧读写 |
-| `scripts/` | `build-local.sh` 构建并跑 CTest。`run-local.ps1` 启动服务及客户端。`smoke-upstream.py` 独立验证原版 |
+| `scripts/` | 保留已有的自动化验证工具。日常启动使用 [README](../README.md#本地运行) 中的命令。`smoke-upstream.py` 独立验证原版 |
 | `.tours/` | CodeTour 以源文件锚点串起两条请求链路。可以按文件顺序阅读 |
 
-C++ 后端现已使用 LT epoll、有界队列、SQLite 事务和跨语言 gRPC。Godot 已接入地图切换、对话、练习、请帖和验帖。协议、全部验收范围和可选真实模型模式见 [后端接口与验收](backend.md)。
+C++ 后端使用有界队列、SQLite 事务和跨语言 gRPC。Linux 默认使用 LT epoll，Windows 和 macOS 使用 Boost.Asio。Godot 支持全真教内院探索、对话、试练、请帖与切磋。协议、全部验收范围和可选真实模型模式见 [后端接口与验收](backend.md)。
 
 ## 已跑验收
 

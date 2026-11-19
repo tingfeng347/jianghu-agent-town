@@ -2,6 +2,10 @@
 #include "quest.hpp"
 #include "reactor.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -290,19 +294,44 @@ private:
 }  // namespace
 }  // namespace zhongnan
 
+namespace {
+
+#ifdef _WIN32
+std::string utf8_argument(const wchar_t* input) {
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input, -1, nullptr, 0, nullptr, nullptr);
+    if (size <= 0) throw std::runtime_error("invalid command-line argument");
+    std::string result(static_cast<std::size_t>(size), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input, -1, result.data(), size, nullptr, nullptr)) {
+        throw std::runtime_error("could not encode command-line argument");
+    }
+    result.pop_back();
+    return result;
+}
+#else
+const char* utf8_argument(const char* input) { return input; }
+#endif
+
+}  // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     if (argc != 4) {
         std::cerr << "Usage: zhongnan_server GAME_PORT AGENT_PORT DB_PATH\n";
         return 2;
     }
     try {
         zhongnan::block_shutdown_signals();
-        const auto port = zhongnan::parse_port(argv[1]);
-        zhongnan::Backend backend(port, zhongnan::parse_port(argv[2]), argv[3]);
+        const auto port = zhongnan::parse_port(utf8_argument(argv[1]));
+        const std::string database = utf8_argument(argv[3]);
+        zhongnan::Backend backend(port, zhongnan::parse_port(utf8_argument(argv[2])), database.c_str());
         std::cout << "Game smoke server on 127.0.0.1:" << port << std::endl;
         backend.run();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
 }

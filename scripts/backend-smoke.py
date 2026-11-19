@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from smoke import ROOT, choose_port, read_frame, running, wait_for_game, write_frame
+from smoke import ROOT, choose_port, read_agent_port, read_frame, running, wait_for_game, write_frame
 
 
 @contextmanager
@@ -34,21 +34,14 @@ def start_mock(python, delay_ms=0, probe_delay_ms=0, port=0, model_env=None):
     if model_env is not None:
         command += ["--mode", "model"]
     with running(command, env=model_env) as process:
-        with selectors.DefaultSelector() as ready:
-            ready.register(process.stdout, selectors.EVENT_READ)
-            if not ready.select(timeout=8):
-                raise RuntimeError("Python Mock did not announce its local port within 8s")
-            greeting = process.stdout.readline().strip()
-        if not greeting.isdecimal():
-            raise RuntimeError("Python Mock exited before announcing its local port")
-        yield process, int(greeting)
+        yield process, read_agent_port(process)
 
 
 @contextmanager
 def start_game(server, agent_port, database):
     port = choose_port()
     command = [str(server), str(port), str(agent_port), str(database)]
-    with running(command) as game:
+    with running(command, console_group=True) as game:
         wait_for_game(game, port)
         yield game, port
 
@@ -231,10 +224,33 @@ def check_restart(port, token, permit, verified):
             raise AssertionError("replayed verification changed after process restart")
 
 
+def request_shutdown(game):
+    game.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
+
+
 def check_shutdown(game):
-    game.send_signal(signal.SIGTERM)
+    request_shutdown(game)
     if game.wait(timeout=5) != 0:
-        raise AssertionError("server did not exit cleanly on SIGTERM")
+        raise AssertionError("server did not exit cleanly after the shutdown signal")
+
+
+def check_shutdown_drains(server, python, database):
+    with start_mock(python, probe_delay_ms=250) as (_, agent_port):
+        with start_game(server, agent_port, database) as (game, port):
+            with connect(port) as client:
+                write_frame(client, {"id": "before-shutdown", "op": "ping"})
+                # Allow the server to accept and start the delayed RPC before signaling.
+                time.sleep(0.12)
+                request_shutdown(game)
+                reply = read_frame(client)
+                if reply.get("id") != "before-shutdown" or reply.get("ok") is not True:
+                    raise AssertionError("shutdown did not drain an accepted request")
+                if game.wait(timeout=5) != 0:
+                    raise AssertionError("server did not exit after draining its pending work")
+            with socket.socket() as client:
+                client.settimeout(0.5)
+                if client.connect_ex(("127.0.0.1", port)) == 0:
+                    raise AssertionError("server listener remained open after shutdown")
 
 
 def check_disconnect(server, python, database):
@@ -277,8 +293,18 @@ def check_slow_agent(server, python, database):
                 check_queue_pressure(port)
                 mock.terminate()
                 mock.wait(timeout=2)
-                fallback = call(waiting, "agent-unavailable", "chat", npc="instructor", message="还能回复吗？")
-                if fallback.get("permit") or fallback.get("degraded") is not True:
+                # Overload connections close asynchronously. Retry the same request
+                # while cancellation frees the RPC worker queue.
+                for _ in range(20):
+                    write_frame(waiting, {"id": "agent-unavailable", "op": "chat",
+                                          "npc": "instructor", "message": "还能回复吗？"})
+                    fallback = read_frame(waiting)
+                    if fallback.get("id") != "agent-unavailable":
+                        raise AssertionError("response ID mismatch during Agent outage")
+                    if fallback.get("error") != "busy":
+                        break
+                    time.sleep(0.05)
+                if fallback.get("ok") is not True or fallback.get("permit") or fallback.get("degraded") is not True:
                     raise AssertionError(f"expected safe Agent fallback: {fallback}")
                 stage(waiting, "untrained", "after-fallback")
                 with start_mock(python, port=agent_port):
@@ -370,8 +396,9 @@ def main():
                 check_shutdown(game)
         check_slow_agent(options.server, options.agent_python, Path(temporary) / "slow.sqlite3")
         check_disconnect(options.server, options.agent_python, Path(temporary) / "disconnect.sqlite3")
+        check_shutdown_drains(options.server, options.agent_python, Path(temporary) / "drain.sqlite3")
         check_model_mode(options.server, options.agent_python, Path(temporary) / "model-fixture.sqlite3")
-    print("PASS: framing, quest lifecycle, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and SIGTERM")
+    print("PASS: framing, quest lifecycle, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and graceful shutdown")
 
 
 if __name__ == "__main__":
