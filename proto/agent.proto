@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package zhongnan.agent.v1;
+
+service AgentService {
+  rpc DecideNextAction(AgentTurn) returns (AgentDecision);
+}
+
+enum Tool {
+  TOOL_UNSPECIFIED = 0;
+  GET_TRAINING_STATUS = 1;
+  REQUEST_TRIAL_TOKEN = 2;
+}
+
+message ToolResult {
+  Tool tool = 1;
+  bool success = 2;
+  string detail = 3;
+}
+
+message AgentTurn {
+  string request_id = 1;
+  string npc = 2;
+  string quest_state = 3;
+  string message = 4;
+  repeated string history = 5;
+  ToolResult tool_result = 6;
+}
+
+message AgentDecision {
+  string request_id = 1;
+  oneof action {
+    string reply = 2;
+    Tool tool = 3;
+  }
+}

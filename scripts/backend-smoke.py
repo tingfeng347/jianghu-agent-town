@@ -1,0 +1,378 @@
+"""Offline integration checks for the TCP game server and its Agent sidecar."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import socket
+import struct
+import threading
+import sys
+import tempfile
+import time
+
+from smoke import ROOT, choose_port, read_frame, running, wait_for_game, write_frame
+
+
+@contextmanager
+def connect(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        yield sock
+
+
+@contextmanager
+def start_mock(python, delay_ms=0, probe_delay_ms=0, port=0, model_env=None):
+    command = [str(python), "-B", str(ROOT / "agent" / "rpc_server.py"), "--port", str(port)]
+    if delay_ms:
+        command += ["--delay-ms", str(delay_ms)]
+    if probe_delay_ms:
+        command += ["--probe-delay-ms", str(probe_delay_ms)]
+    if model_env is not None:
+        command += ["--mode", "model"]
+    with running(command, env=model_env) as process:
+        with selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ)
+            if not ready.select(timeout=8):
+                raise RuntimeError("Python Mock did not announce its local port within 8s")
+            greeting = process.stdout.readline().strip()
+        if not greeting.isdecimal():
+            raise RuntimeError("Python Mock exited before announcing its local port")
+        yield process, int(greeting)
+
+
+@contextmanager
+def start_game(server, agent_port, database):
+    port = choose_port()
+    command = [str(server), str(port), str(agent_port), str(database)]
+    with running(command) as game:
+        wait_for_game(game, port)
+        yield game, port
+
+
+def frame(request_id, op, **fields):
+    payload = json.dumps({"id": request_id, "op": op, **fields}, ensure_ascii=False).encode()
+    return struct.pack("!I", len(payload)) + payload
+
+
+def call(sock, request_id, op, *, ok=True, **fields):
+    write_frame(sock, {"id": request_id, "op": op, **fields})
+    reply = read_frame(sock)
+    if reply.get("id") != request_id or reply.get("ok") is not ok:
+        raise AssertionError(f"{op} {request_id}: unexpected response {reply}")
+    return reply
+
+
+def stage(sock, expected, request_id="status"):
+    actual = call(sock, request_id, "status").get("stage")
+    if actual != expected:
+        raise AssertionError(f"expected stage {expected}, got {actual}")
+
+
+def expect_token(reply, field):
+    token = reply.get(field)
+    if not isinstance(token, str) or not token:
+        raise AssertionError(f"missing {field} in response")
+    return token
+
+
+def authenticate(sock, token=None):
+    fields = {} if token is None else {"token": token}
+    result = expect_token(call(sock, "guest", "guest", **fields), "token")
+    if token is not None and result != token:
+        raise AssertionError("resumed guest did not return the original token")
+    return result
+
+
+def check_framing(port):
+    with connect(port) as sock:
+        request = frame("fragmented", "ping")
+        for segment in (request[:2], request[2:7], request[7:]):
+            sock.sendall(segment)
+            time.sleep(0.015)
+        reply = read_frame(sock)
+        if reply != {
+            "ok": True, "id": "fragmented",
+            "agent": "山门通信正常。", "stored": True,
+        }:
+            raise AssertionError(f"old Godot ping response changed: {reply}")
+        sock.sendall(frame("combined-a", "ping") + frame("combined-b", "ping"))
+        replies = {reply.get("id"): reply.get("ok") for reply in (read_frame(sock), read_frame(sock))}
+        if replies != {"combined-a": True, "combined-b": True}:
+            raise AssertionError(f"coalesced frames were not both processed: {replies}")
+
+
+def check_frame_limit(port):
+    with connect(port) as sock:
+        sock.sendall(struct.pack("!I", (64 * 1024) + 1))
+        try:
+            result = sock.recv(1)
+        except ConnectionResetError:
+            return
+        if result:
+            raise AssertionError("oversized frame did not close the socket")
+
+
+def learn_and_practice(sock):
+    call(sock, "learn", "learn")
+    stage(sock, "taught")
+    call(sock, "wrong-moves", "practice", ok=False, moves=["left", "left", "confirm"])
+    stage(sock, "taught")
+    call(sock, "practice", "practice", moves=["left", "right", "confirm"])
+    stage(sock, "qualified")
+
+
+def ask_permit(sock, request_id):
+    return call(sock, request_id, "chat", npc="instructor", message="请给我试帖。")
+
+
+def check_quest(port):
+    with connect(port) as player, connect(port) as other:
+        call(player, "anonymous", "status", ok=False)
+        call(player, "invalid-session", "guest", ok=False, token="invalid")
+        token = authenticate(player)
+        other_token = authenticate(other)
+        call(player, "rebind", "guest", ok=False, token=other_token)
+        if other_token == token:
+            raise AssertionError("different guests received the same session token")
+        stage(player, "untrained")
+        call(player, "skip", "practice", ok=False, moves=["left", "right", "confirm"])
+        early = call(player, "premature", "chat", npc="instructor", message="请给我试帖。")
+        if early.get("tool_result", {}).get("error") != "trial_not_qualified":
+            raise AssertionError("C++ did not deny the premature tool proposal")
+        stage(player, "untrained")
+        learn_and_practice(player)
+
+        wrong_npc = call(player, "wrong-npc", "chat", npc="keeper", message="请给我试帖。")
+        if wrong_npc.get("permit") or wrong_npc.get("tool_result", {}).get("error") != "tool_forbidden":
+            raise AssertionError("keeper issued a permit reserved for the instructor")
+        stage(player, "qualified")
+        first = ask_permit(player, "issue")
+        permit = expect_token(first, "permit")
+        stage(player, "permit_issued")
+        progress = call(player, "progress", "chat", npc="instructor", message="请告诉我进度。")
+        summary = progress.get("tool_result", {})
+        if summary.get("stage") != "permit_issued" or "permit" in summary or progress.get("permit"):
+            raise AssertionError("progress tool omitted state or exposed the permit")
+        if ask_permit(player, "issue") != first:
+            raise AssertionError("replaying the same mutation did not return the same outcome")
+        call(player, "issue", "chat", ok=False, npc="instructor", message="修改了请求内容")
+        again = ask_permit(player, "issue-again")
+        if again.get("permit") not in (None, permit):
+            raise AssertionError("a second request created a second permit")
+
+        call(other, "verify-other", "verify", ok=False, permit=permit)
+        stage(other, "untrained")
+        call(player, "bad-permit", "verify", ok=False, permit="invalid")
+        stage(player, "permit_issued")
+        verified = call(player, "verify", "verify", permit=permit)
+        stage(player, "tomb_verified")
+        return token, permit, verified
+
+
+def check_memory_and_competing_permits(port):
+    with connect(port) as player, connect(port) as other, connect(port) as same_player:
+        token = authenticate(player)
+        authenticate(other)
+        authenticate(same_player, token)
+        message = "第一次问候。" + "a" * (512 - len("第一次问候。".encode()))
+        first = call(player, "greet", "chat", npc="instructor", message=message)
+        recalled = call(same_player, "recall", "chat", npc="instructor", message="还记得刚才吗？")
+        if not first.get("reply") or "第一次问候。" not in recalled.get("reply", ""):
+            raise AssertionError("the same player could not recall their stored conversation")
+        for sock, npc in ((other, "instructor"), (player, "keeper")):
+            isolated = call(sock, "isolated", "chat", npc=npc, message="还记得刚才吗？")
+            if isolated.get("reply") != "这里还没有之前的谈话。":
+                raise AssertionError(f"memory was not isolated by player and NPC: {isolated}")
+
+        learn_and_practice(player)
+        for sock, request_id in ((player, "race-1"), (same_player, "race-2")):
+            write_frame(sock, {
+                "id": request_id, "op": "chat", "npc": "instructor", "message": "请给我试帖。",
+            })
+        resulting_permits = set()
+        for sock, request_id in ((player, "race-1"), (same_player, "race-2")):
+            reply = read_frame(sock)
+            if reply.get("id") != request_id or reply.get("ok") is not True:
+                raise AssertionError(f"concurrent request failed unexpectedly: {reply}")
+            if reply.get("permit"):
+                resulting_permits.add(reply["permit"])
+        if len(resulting_permits) != 1:
+            raise AssertionError("concurrent requests did not produce exactly one unique permit")
+        for sock in (player, same_player):
+            snapshot = call(sock, "race-status", "status")
+            if snapshot.get("stage") != "permit_issued" or snapshot.get("permit") not in resulting_permits:
+                raise AssertionError("status did not return the concurrently issued permit")
+
+
+def check_queue_pressure(port):
+    with ExitStack() as stack, selectors.DefaultSelector() as ready:
+        for index in range(7):
+            sock = stack.enter_context(connect(port))
+            ready.register(sock, selectors.EVENT_READ)
+            sock.sendall(b"".join(frame(f"pressure-{index}-{item}", "ping") for item in range(15)))
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            for key, _ in ready.select(timeout=0.10):
+                reply = read_frame(key.fileobj)
+                if reply.get("error") == "busy":
+                    return
+        raise AssertionError("server did not reject work when the bounded RPC queue filled")
+
+
+def check_restart(port, token, permit, verified):
+    with connect(port) as player:
+        authenticate(player, token)
+        stage(player, "tomb_verified")
+        if call(player, "verify", "verify", permit=permit) != verified:
+            raise AssertionError("replayed verification changed after process restart")
+
+
+def check_shutdown(game):
+    game.send_signal(signal.SIGTERM)
+    if game.wait(timeout=5) != 0:
+        raise AssertionError("server did not exit cleanly on SIGTERM")
+
+
+def check_disconnect(server, python, database):
+    with start_mock(python, delay_ms=350) as (_, agent_port):
+        with start_game(server, agent_port, database) as (game, port):
+            with connect(port) as abandoned:
+                token = authenticate(abandoned)
+                learn_and_practice(abandoned)
+                write_frame(abandoned, {
+                    "id": "abandoned", "op": "chat", "npc": "instructor", "message": "请给我试帖。",
+                })
+                time.sleep(0.12)
+            with connect(port) as resumed:
+                authenticate(resumed, token)
+                time.sleep(0.40)
+                stage(resumed, "qualified")
+                expect_token(ask_permit(resumed, "abandoned"), "permit")
+            check_shutdown(game)
+
+
+def check_slow_agent(server, python, database):
+    delay_ms = 1600
+    with start_mock(python, delay_ms, probe_delay_ms=delay_ms) as (mock, agent_port):
+        with start_game(server, agent_port, database) as (game, port):
+            with connect(port) as waiting, connect(port) as healthy:
+                authenticate(waiting)
+                authenticate(healthy)
+                write_frame(waiting, {"id": "slow", "op": "chat", "npc": "instructor", "message": "您好"})
+                time.sleep(0.12)
+                begun = time.monotonic()
+                stage(healthy, "untrained", "while-agent-waits")
+                elapsed = time.monotonic() - begun
+                if elapsed >= 0.30:
+                    raise AssertionError(f"independent status took {elapsed:.3f}s during {delay_ms}ms Mock wait")
+                slow_reply = read_frame(waiting)
+                if slow_reply.get("id") != "slow" or slow_reply.get("degraded") is not True:
+                    raise AssertionError(f"slow Agent did not degrade at deadline: {slow_reply}")
+                call(healthy, "deadline", "ping", ok=False)
+
+                check_queue_pressure(port)
+                mock.terminate()
+                mock.wait(timeout=2)
+                fallback = call(waiting, "agent-unavailable", "chat", npc="instructor", message="还能回复吗？")
+                if fallback.get("permit") or fallback.get("degraded") is not True:
+                    raise AssertionError(f"expected safe Agent fallback: {fallback}")
+                stage(waiting, "untrained", "after-fallback")
+                with start_mock(python, port=agent_port):
+                    for retry in range(8):
+                        request_id = f"agent-recovered-{retry}"
+                        write_frame(waiting, {"id": request_id, "op": "ping"})
+                        answer = read_frame(waiting)
+                        if answer.get("id") != request_id:
+                            raise AssertionError("response ID mismatch during Agent recovery")
+                        if answer.get("ok") is True:
+                            break
+                        time.sleep(0.30)
+                    else:
+                        raise AssertionError("RPC channel did not recover after the Agent returned")
+            check_shutdown(game)
+
+
+def check_model_mode(server, python, database):
+    exchanges = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            inputs = json.loads(payload["messages"][-1]["content"])
+            exchanges.append(inputs)
+            if inputs.get("tool_result"):
+                action = {"reply": "试帖可以查阅。"}
+            else:
+                action = {"tool": "request_trial_token"}
+            response = {"choices": [{"message": {"content": json.dumps(action, ensure_ascii=False)}}]}
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
+        serving = threading.Thread(target=provider.serve_forever, daemon=True)
+        serving.start()
+        try:
+            provider_env = dict(os.environ, ZHONGNAN_MODEL_NAME="local-fixture",
+                                ZHONGNAN_MODEL_API_KEY="test-fixture",
+                                ZHONGNAN_MODEL_BASE_URL=f"http://127.0.0.1:{provider.server_port}/v1")
+            with start_mock(python, model_env=provider_env) as (_, agent_port):
+                with start_game(server, agent_port, database) as (game, port):
+                    with connect(port) as sock:
+                        token = authenticate(sock)
+                        learn_and_practice(sock)
+                        answer = ask_permit(sock, "model-issue")
+                        permit = expect_token(answer, "permit")
+                        if answer.get("reply") != "试帖可以查阅。" or answer.get("degraded") is not False:
+                            raise AssertionError("The local model fixture did not finish the tool interaction")
+                        call(sock, "model-verify", "verify", permit=permit)
+                    check_shutdown(game)
+        finally:
+            provider.shutdown()
+            serving.join(timeout=3)
+
+    if len(exchanges) != 2 or exchanges[0].get("quest_state") != "qualified":
+        raise AssertionError("Model did not receive the expected two turns")
+    if exchanges[1].get("tool_result") != {"name": "request_trial_token", "success": True}:
+        raise AssertionError("C++ tool result did not return to the model")
+    wire = json.dumps(exchanges)
+    if permit in wire or token in wire:
+        raise AssertionError("The model fixture received game credentials")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=lambda value: Path(value).resolve())
+    parser.add_argument("--agent-python", type=Path, default=Path(sys.executable))
+    options = parser.parse_args()
+    output = ROOT / "build" / "smoke"
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        database = Path(temporary) / "game.sqlite3"
+        with start_mock(options.agent_python) as (_, agent_port):
+            with start_game(options.server, agent_port, database) as (game, port):
+                check_frame_limit(port)
+                check_framing(port)
+                token, permit, verified = check_quest(port)
+                check_memory_and_competing_permits(port)
+                check_shutdown(game)
+            with start_game(options.server, agent_port, database) as (game, port):
+                check_restart(port, token, permit, verified)
+                check_shutdown(game)
+        check_slow_agent(options.server, options.agent_python, Path(temporary) / "slow.sqlite3")
+        check_disconnect(options.server, options.agent_python, Path(temporary) / "disconnect.sqlite3")
+        check_model_mode(options.server, options.agent_python, Path(temporary) / "model-fixture.sqlite3")
+    print("PASS: framing, quest lifecycle, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and SIGTERM")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,308 @@
+#include "agent_client.hpp"
+#include "quest.hpp"
+#include "reactor.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace zhongnan {
+namespace {
+using namespace std::chrono_literals;
+using RequestPtr = std::shared_ptr<const Request>;
+using Player = std::int64_t;
+
+struct Response {
+    Json data;
+    std::optional<Player> bind = {};
+};
+
+Response reply(Json data) { return {std::move(data)}; }
+
+std::optional<std::string> field(const Json& input, const char* key, std::size_t limit) {
+    const auto value = input.find(key);
+    if (value == input.end() || !value->is_string()) return {};
+    auto text = value->get<std::string>();
+    if (text.empty() || text.size() > limit || text.find('\0') != std::string::npos) return {};
+    return text;
+}
+
+std::uint16_t parse_port(const std::string& text) {
+    if (text.empty() || text.size() > 5 || text.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::runtime_error("invalid port");
+    }
+    const auto value = std::stoul(text);
+    if (value == 0 || value > 65535) throw std::runtime_error("invalid port");
+    return static_cast<std::uint16_t>(value);
+}
+
+std::chrono::milliseconds agent_budget() {
+    const auto* configured = std::getenv("ZHONGNAN_AGENT_TIMEOUT_MS");
+    if (!configured) return 500ms;
+    const auto milliseconds = parse_port(configured);
+    if (milliseconds < 100 || milliseconds > 8000) {
+        throw std::runtime_error("ZHONGNAN_AGENT_TIMEOUT_MS must be between 100 and 8000");
+    }
+    return std::chrono::milliseconds(milliseconds);
+}
+
+class Backend {
+public:
+    Backend(std::uint16_t game_port, std::uint16_t agent_port, const char* database)
+        : quest_(database), agent_(agent_port), rpc_budget_(agent_budget()),
+          reactor_(game_port, std::max(3000ms, 2 * rpc_budget_ + 1000ms),
+                   [this](RequestPtr request) { handle(request); }) {}
+
+    void run() { reactor_.run(); }
+
+private:
+    using ChatKey = std::pair<Player, std::string>;
+    struct Chat {
+        AgentTurn turn;
+        Json input;
+        bool locked = false;
+        Json committed;
+    };
+
+    template <class Work, class Complete>
+    void enqueue(WorkQueue& queue, const RequestPtr& request, Work work, Complete complete) {
+        if (!reactor_.is_pending(*request)) {
+            complete(std::nullopt, "request_timeout");
+            return;
+        }
+        if (!reactor_.reserve_job()) {
+            complete(std::nullopt, "busy");
+            return;
+        }
+        if (!queue.push([this, request, work = std::move(work), complete]() mutable {
+                using Result = decltype(work());
+                std::optional<Result> result;
+                const char* failure = "request_timeout";
+                if (!request->control->expired()) {
+                    try {
+                        result.emplace(work());
+                    } catch (const std::exception&) {
+                        failure = "internal_error";
+                        std::cerr << "worker operation failed\n";
+                    }
+                }
+                reactor_.post([this, result = std::move(result), complete = std::move(complete), failure]() mutable {
+                    reactor_.release_job();
+                    complete(std::move(result), failure);
+                });
+            })) {
+            reactor_.release_job();
+            complete(std::nullopt, "busy");
+        }
+    }
+
+    template <class Work>
+    void database(const RequestPtr& request, Work work) {
+        enqueue(db_, request, std::move(work), [this, request](std::optional<Response> result, const char* failure) {
+            if (!result) result = reply(error(failure));
+            reactor_.finish(*request, std::move(result->data), result->bind);
+        });
+    }
+
+    AgentDecision decide(const Request& request, const AgentTurn& turn) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(request.control->deadline() - Clock::now());
+        return agent_.decide(turn, std::min(remaining, request.op == "ping" ? 500ms : rpc_budget_));
+    }
+
+    void probe(const RequestPtr& request) {
+        if (!request->input.empty()) {
+            reactor_.finish(*request, error("invalid_request"));
+            return;
+        }
+        enqueue(rpc_, request, [this, request] {
+            AgentTurn turn;
+            turn.request_id = request->id;
+            turn.npc = "probe";
+            return decide(*request, turn);
+        }, [this, request](std::optional<AgentDecision> result, const char* failure) {
+            if (!result || result->kind != AgentDecision::Kind::reply) {
+                reactor_.finish(*request, error(result ? "agent_unavailable" : failure));
+                return;
+            }
+            database(request, [this, request, text = std::move(result->reply)] {
+                if (!quest_.record_probe(request->id, text, request->control.get())) return reply(error("request_timeout"));
+                return reply(Json{{"ok", true}, {"agent", text}, {"stored", true}});
+            });
+        });
+    }
+
+    void open_session(const RequestPtr& request) {
+        if (request->player) {
+            reactor_.finish(*request, error("already_bound"));
+            return;
+        }
+        const bool resume = request->input.contains("token");
+        const auto token = field(request->input, "token", 128);
+        if (request->input.size() != static_cast<std::size_t>(resume) || (resume && !token)) {
+            reactor_.finish(*request, error("invalid_request"));
+            return;
+        }
+        database(request, [this, request, token] {
+            if (token) {
+                auto player = quest_.resume(*token);
+                if (!player) return reply(error("invalid_token"));
+                return Response{Json{{"ok", true}, {"token", *token}}, player};
+            }
+            auto result = quest_.guest(request->control.get());
+            if (!result.value("ok", false)) return reply(std::move(result));
+            const auto player = result.at("player_id").get<Player>();
+            result.erase("player_id");
+            return Response{std::move(result), player};
+        });
+    }
+
+    void complete_chat(const RequestPtr& request, const std::shared_ptr<Chat>& chat, Json result) {
+        if (chat->locked) active_chats_.erase({*request->player, request->id});
+        reactor_.finish(*request, std::move(result));
+    }
+
+    void persist_dialogue(const RequestPtr& request, const std::shared_ptr<Chat>& chat, Json response) {
+        enqueue(db_, request, [this, request, chat, response = std::move(response)] {
+            return quest_.finish_chat(*request->player, request->id, chat->input, response, request->control.get());
+        }, [this, request, chat](std::optional<Json> result, const char* failure) {
+            complete_chat(request, chat, result ? std::move(*result) :
+                (chat->committed.is_object() ? chat->committed : error(failure)));
+        });
+    }
+
+    void agent_turn(const RequestPtr& request, const std::shared_ptr<Chat>& chat, bool final) {
+        enqueue(rpc_, request, [this, request, turn = chat->turn] { return decide(*request, turn); },
+                [this, request, chat, final](std::optional<AgentDecision> decision, const char* failure) {
+            if (!decision && std::string_view(failure) == "busy" && !final) {
+                complete_chat(request, chat, error(failure));
+                return;
+            }
+            if (decision && decision->kind == AgentDecision::Kind::reply) {
+                auto result = final ? chat->committed : success();
+                result["reply"] = std::move(decision->reply);
+                result["degraded"] = false;
+                persist_dialogue(request, chat, std::move(result));
+                return;
+            }
+            if (final) {
+                complete_chat(request, chat, chat->committed);
+                return;
+            }
+            if (decision && (decision->kind == AgentDecision::Kind::get_training_status ||
+                             decision->kind == AgentDecision::Kind::request_trial_token)) {
+                call_tool(request, chat, decision->kind);
+                return;
+            }
+            persist_dialogue(request, chat, Json{{"ok", true}, {"degraded", true},
+                {"reply", "山中回音未至。可先查询进度，稍后再来。"}});
+        });
+    }
+
+    void call_tool(const RequestPtr& request, const std::shared_ptr<Chat>& chat, AgentDecision::Kind kind) {
+        const std::string tool = kind == AgentDecision::Kind::get_training_status ?
+            "get_training_status" : "request_trial_token";
+        enqueue(db_, request, [this, request, chat, tool] {
+            return quest_.chat_tool(*request->player, request->id, chat->input, tool, request->control.get());
+        }, [this, request, chat, tool](std::optional<Json> result, const char* failure) {
+            if (!result || !result->value("ok", false) || !result->contains("tool_result")) {
+                complete_chat(request, chat, result ? std::move(*result) : error(failure));
+                return;
+            }
+            auto& tool_result = (*result)["tool_result"];
+            chat->turn.quest_state = result->value("stage", "");
+            // Permit and session credentials stay inside the authoritative server.
+            chat->turn.tool_result = AgentToolResult{tool, tool_result.value("ok", false),
+                tool_result.value("error", chat->turn.quest_state)};
+            chat->committed = std::move(*result);
+            agent_turn(request, chat, true);
+        });
+    }
+
+    void start_chat(const RequestPtr& request) {
+        const auto npc = field(request->input, "npc", 24);
+        const auto message = field(request->input, "message", 512);
+        if (request->input.size() != 2 || !npc || !message || (*npc != "instructor" && *npc != "keeper")) {
+            reactor_.finish(*request, error("invalid_request"));
+            return;
+        }
+        auto chat = std::make_shared<Chat>();
+        chat->input = request->input;
+        chat->turn.request_id = request->id;
+        chat->turn.npc = *npc;
+        chat->turn.message = *message;
+        if (!active_chats_.emplace(*request->player, request->id).second) {
+            complete_chat(request, chat, error("busy"));
+            return;
+        }
+        chat->locked = true;
+        enqueue(db_, request, [this, request, npc] {
+            const auto player = *request->player;
+            const auto previous = quest_.replay(player, request->id, request->op, request->input);
+            if (previous) return Json{{"previous", *previous}};
+            return Json{{"state", quest_.state(player)}, {"history", quest_.memory(player, *npc)}};
+        }, [this, request, chat](std::optional<Json> result, const char* failure) {
+            if (!result || result->contains("previous")) {
+                complete_chat(request, chat, result ? std::move((*result)["previous"]) : error(failure));
+                return;
+            }
+            chat->turn.quest_state = (*result)["state"].value("stage", "");
+            for (const auto& entry : (*result)["history"]) {
+                chat->turn.history.push_back("玩家：" + entry.value("user", ""));
+                chat->turn.history.push_back("NPC：" + entry.value("assistant", ""));
+            }
+            agent_turn(request, chat, false);
+        });
+    }
+
+    void handle(const RequestPtr& request) {
+        if (request->op == "ping") return probe(request);
+        if (request->op == "guest") return open_session(request);
+        if (!request->player) {
+            reactor_.finish(*request, error("session_required"));
+            return;
+        }
+        if (request->op == "chat") return start_chat(request);
+        if (request->op == "status" && request->input.empty()) {
+            database(request, [this, request] { return reply(quest_.state(*request->player)); });
+        } else if (request->op == "learn" || request->op == "practice" || request->op == "verify") {
+            database(request, [this, request] {
+                return reply(quest_.perform(*request->player, request->id, request->op,
+                                            request->input, request->control.get()));
+            });
+        } else {
+            reactor_.finish(*request, error("invalid_request"));
+        }
+    }
+
+    Quest quest_;
+    AgentClient agent_;
+    const std::chrono::milliseconds rpc_budget_;
+    std::set<ChatKey> active_chats_;
+    Reactor reactor_;
+    WorkQueue db_{64, 1};
+    WorkQueue rpc_{64, 2};
+};
+}  // namespace
+}  // namespace zhongnan
+
+int main(int argc, char** argv) {
+    if (argc != 4) {
+        std::cerr << "Usage: zhongnan_server GAME_PORT AGENT_PORT DB_PATH\n";
+        return 2;
+    }
+    try {
+        zhongnan::block_shutdown_signals();
+        const auto port = zhongnan::parse_port(argv[1]);
+        zhongnan::Backend backend(port, zhongnan::parse_port(argv[2]), argv[3]);
+        std::cout << "Game smoke server on 127.0.0.1:" << port << std::endl;
+        backend.run();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

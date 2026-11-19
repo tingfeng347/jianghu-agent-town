@@ -1,0 +1,27 @@
+# Project-local tools, model weights and credentials
+/.local/
+/upstream/
+/build/
+/.venv/
+.godot/
+__pycache__/
+.pytest_cache/
+.env
+.env.*
+*.sqlite*
+*.db
+*.db-*
+*.token
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.gguf
+*.safetensors
+*.exe
+*.dll
+*.zip
+*.tar.gz
+Thumbs.db
+.DS_Store
