@@ -1,0 +1,42 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "原版赛博小镇请求链路",
+  "steps": [
+    {
+      "title": "原版世界入口",
+      "line": 1,
+      "description": "查看赛博小镇的场景树。玩家、NPC 和对话 UI 在这里装配。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/helloagents-ai-town/scenes/main.tscn"
+    },
+    {
+      "title": "加载 NPC 状态",
+      "line": 15,
+      "description": "进入场景后主动向后端查询 NPC 状态。可以对照后台接口理解地图上的对白从哪里来。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/helloagents-ai-town/scripts/main.gd"
+    },
+    {
+      "title": "发送 NPC 对话",
+      "line": 33,
+      "description": "跟踪 send_chat 如何把 NPC 名字和玩家的话放进 HTTP 请求。原版走 FastAPI。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/helloagents-ai-town/scripts/api_client.gd"
+    },
+    {
+      "title": "FastAPI 接收请求",
+      "line": 104,
+      "description": "路由校验 NPC 名字，再调用管理器，并把返回的台词装入响应。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/backend/main.py"
+    },
+    {
+      "title": "由 NPC Agent 回复",
+      "line": 170,
+      "description": "看真实 Agent 与无模型时的模拟台词如何分流。这里还可以追到玩家 ID 默认值和记忆接口。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/backend/agents.py"
+    },
+    {
+      "title": "回复回到游戏",
+      "line": 56,
+      "description": "客户端解析 JSON 并发出信号。沿信号连接可以继续追到对话 UI。",
+      "file": "upstream/hello-agents/code/chapter15/Helloagents-AI-Town/helloagents-ai-town/scripts/api_client.gd"
+    }
+  ]
+}

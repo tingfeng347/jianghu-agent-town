@@ -1,0 +1,48 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "终南山后端导览",
+  "steps": [
+    {
+      "file": "client/main.gd",
+      "pattern": "func run_probe()",
+      "title": "Godot 发出探活",
+      "description": "发送四字节长度头和 UTF-8 JSON。老入口仍可直接联调。"
+    },
+    {
+      "file": "server/src/reactor.cpp",
+      "pattern": "void read_ready",
+      "title": "Reactor 拆帧",
+      "description": "处理半帧、合帧和长度限制，随后把请求交给后端调度。"
+    },
+    {
+      "file": "server/src/main.cpp",
+      "pattern": "void start_chat",
+      "title": "读取任务和 NPC 记忆",
+      "description": "SQLite 工作者准备玩家资料。Agent 工作者收到限定的上下文。"
+    },
+    {
+      "file": "server/src/agent_client.cpp",
+      "pattern": "AgentDecision AgentClient::decide",
+      "title": "跨进程 RPC",
+      "description": "通过复用的 gRPC channel 调 Python，单次调用有截止时间。"
+    },
+    {
+      "file": "agent/rpc_server.py",
+      "pattern": "def DecideNextAction",
+      "title": "Agent 选择台词或工具",
+      "description": "Mock 与真实模型适配器走同样的 Protobuf 接口。"
+    },
+    {
+      "file": "server/src/quest.cpp",
+      "pattern": "Json Quest::chat_tool",
+      "title": "检查权限并事务发帖",
+      "description": "验证任务状态和 NPC 权限，保存试帖和可重放结果，再向 Agent 返回工具结果。"
+    },
+    {
+      "file": "scripts/backend-smoke.py",
+      "pattern": "def check_slow_agent",
+      "title": "实测故障与并发",
+      "description": "慢 Mock 期间独立玩家仍可查进度，并验证队列满、Agent 退出和恢复。"
+    }
+  ]
+}
