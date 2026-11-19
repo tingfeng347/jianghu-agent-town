@@ -4,8 +4,8 @@ if ($QuestResume -and !$TestRunId) { throw 'QuestResume requires TestRunId' }
 if ($TestRunId -and !($QuestSmoke -or $QuestResume)) { throw 'TestRunId is only used for quest tests' }
 if (($QuestSmoke -and $QuestResume) -or ($Headless -and ($QuestSmoke -or $QuestResume))) { throw 'Select one test mode' }
 $ErrorActionPreference = 'Stop'
+if ($Distro -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Invalid WSL distribution name' }
 $root = Split-Path -Parent $PSScriptRoot
-$wslRoot = $root.Replace('\', '/')
 $godot = Get-ChildItem -LiteralPath "$root/.local/godot-4.5.1" -Filter '*console.exe' | Select-Object -First 1
 if (!$godot) { throw 'Portable Godot executable missing' }
 foreach ($directory in @('.local/godot-appdata', '.local/temp', '.local/logs', 'build')) {
@@ -32,8 +32,10 @@ try {
         $imported = Get-ChildItem -LiteralPath "$root/client/.godot/imported" -Filter 'quanzhen-courtyard.png-*.ctex' -ErrorAction SilentlyContinue
         if (!$imported) { throw "Courtyard texture was not imported. See $logs/game-import.log" }
     }
-    $job = Start-Process -FilePath wsl.exe -ArgumentList @('-d',('"' + $Distro + '"'),'--cd',('"' + $wslRoot + '"'),'--exec',
-        'bash','scripts/start-services.sh',"$gamePort","$mockPort",$databaseName) -WindowStyle Hidden -PassThru `
+    $linuxRoot = (& wsl.exe -d $Distro --cd $root --exec pwd | Select-Object -Last 1).Trim()
+    if ($LASTEXITCODE -or !$linuxRoot.StartsWith('/')) { throw 'Could not locate the project in WSL' }
+    $launch = "-d $Distro --cd `"$linuxRoot`" --exec bash scripts/start-services.sh $gamePort $mockPort $databaseName"
+    $job = Start-Process -FilePath "$env:SystemRoot/System32/wsl.exe" -ArgumentList $launch -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput "$logs/game-services.log" -RedirectStandardError "$logs/game-services-error.log"
     try {
         for ($attempt = 0; $attempt -lt 60; $attempt++) {

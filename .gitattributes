@@ -4,4 +4,5 @@
 *.gd text eol=lf
 *.tscn text eol=lf
 *.ps1 text eol=lf
+*.import text eol=lf
 *.png binary
