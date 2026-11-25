@@ -20,7 +20,9 @@
 
 Agent、C++ 服务端、Godot 各占一个终端。三个终端都从仓库根目录启动，按顺序执行。Agent 使用 17861，游戏服务使用 17860，均绑定本机回环地址。默认使用离线 Mock，进度保存在 `build/local.sqlite3`，退出时先关客户端，再在两个服务终端按 Ctrl+C。
 
-准备 Godot 4.5.1 标准版和 Python 3.10 以上版本，推荐 Python 3.12。Linux 桌面需要可用的中文字体，例如 Noto CJK。以下命令中的 `godot` 指已加入 PATH 的 Godot 可执行文件，也可以写完整路径。macOS 应用包内的可执行文件通常是 `/Applications/Godot.app/Contents/MacOS/Godot`。首次检出时执行一次 `godot --headless --path client --editor --import` 导入素材。 [Godot 4.5.1 下载](https://godotengine.org/download/archive/4.5.1-stable/)
+准备 Godot 4.5.1 标准版和 Python 3.10 以上版本，推荐 Python 3.12。Linux 桌面需要可用的中文字体，例如 Noto CJK。以下命令中的 `godot` 指已加入 PATH 的 Godot 可执行文件，也可以写完整路径。macOS 应用包内的可执行文件通常是 `/Applications/Godot.app/Contents/MacOS/Godot`。初次运行时，按对应平台的命令导入素材。 [Godot 4.5.1 下载](https://godotengine.org/download/archive/4.5.1-stable/)
+
+如果此前用 Windows 默认用户数据目录保存了档案，请在首次运行下文的 Windows 客户端命令前迁移凭证。先关闭游戏，在资源管理器中打开 `%APPDATA%\Godot\app_userdata\终南山·古墓试帖`。如果项目下的 `.local/godot-appdata/Godot/app_userdata/终南山·古墓试帖/` 缺少 `guest.token`，创建该目录并从旧位置复制该文件，保留原件。启动服务时继续使用原 SQLite 数据库。`guest.token` 是本地档案凭证，请留在本机。
 
 ### Windows 原生
 
@@ -56,8 +58,17 @@ $env:Path = "$ucrt\bin;$env:Path"
 ```
 
 ```powershell
+$env:APPDATA = "$PWD/.local/godot-appdata"
+$env:LOCALAPPDATA = $env:APPDATA
+$env:TEMP = "$PWD/.local/temp"
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
+# 首次检出时取消下一行的注释，先导入素材。
+# godot --headless --path client --editor --import
 godot --path client
 ```
+
+Windows 客户端的用户数据与临时文件放在项目的 `.local/` 下。环境变量只影响当前终端及其启动的进程。
 
 ### Linux 和 macOS
 
@@ -98,6 +109,8 @@ PYTHONPATH="$PWD/build/native/rpc-python" .venv/bin/python -B agent/rpc_server.p
 ```
 
 ```bash
+# 首次检出时取消下一行的注释，先导入素材。
+# godot --headless --path client --editor --import
 godot --path client
 ```
 
@@ -117,6 +130,13 @@ LD_LIBRARY_PATH="$PWD/.local/grpc/usr/lib/x86_64-linux-gnu" \
 ```
 
 ```powershell
+$env:APPDATA = "$PWD/.local/godot-appdata"
+$env:LOCALAPPDATA = $env:APPDATA
+$env:TEMP = "$PWD/.local/temp"
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
+# 首次检出时取消下一行的注释，先导入素材。
+# .\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --headless --path client --editor --import
 .\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --path client
 ```
 
@@ -132,7 +152,7 @@ Godot ── TCP 长度帧 ── C++ Reactor
 
 CTest 覆盖任务、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
 
-要验证 Godot 任务与存档恢复，将 C++ 服务的数据库参数换为一份空的 `build/quest-smoke.sqlite3`。在同一份测试库和测试档案上，先跑任务测试，再重启 Agent 和 C++ 服务后跑恢复测试。每次从空测试库开始。
+要验证 Godot 任务与存档恢复，将 C++ 服务的数据库参数换为一份空的 `build/quest-smoke.sqlite3`。Windows 请在已设置用户数据和临时目录的客户端终端运行以下命令，便携版可以用可执行文件的路径代替 `godot`。在同一份测试库和测试档案上，先跑任务测试，再重启 Agent 和 C++ 服务后跑恢复测试。每轮验收从空测试库开始。
 
 ```text
 godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
