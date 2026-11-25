@@ -1,20 +1,36 @@
 # 终南山 · 全真教内院
 
-一个可本地试玩的 2D 武侠原型。玩家从全真教内院出发，向教习受教、完成三式、领取试帖，再走到练武坪和陪练弟子切磋。项目把 Godot 游戏客户端、跨平台 C++ 服务端与 Python Agent 连成一条可验证的链路。
+以全真教内院为场景的 2D 武侠原型。Godot 负责探索与切磋，C++ 服务端管理任务进度和档案，Python Agent 负责 NPC 台词与工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
+
+[本地运行](#本地运行) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [验收与复现](#验收与复现)
 
 ![全真教内院，蓝衣玩家、教习和陪练弟子](docs/frontend-review/courtyard-1440.png)
 
-## 功能
+## 试玩流程
 
-| 层 | 已实现 |
+用 WASD 或方向键在内院走动，靠近教习按 **E** 受教。在手札中按左、右、确认的顺序提交三式，合格后向教习请帖。持帖后到右侧练武坪与陪练弟子切磋，用 **J** 出招、**K** 格挡、**空格**闪避、**Esc** 退出。切磋有气力和体力反馈，结束后可重试。教学与试帖进度可以在重启后恢复，切磋胜负保留在当次运行。[试玩步骤与切磋截图](docs/quanzhen-play.md)
+
+## 服务端实现
+
+```text
+Godot ── TCP 长度帧 ── C++ Reactor
+                       ├─ 有界 Agent 队列 ── gRPC/Protobuf ── Python Agent
+                       └─ 独立数据库队列 ── SQLite
+```
+
+- **非阻塞网络与任务隔离**。Linux 使用 LT epoll 和 eventfd，Windows 和 macOS 使用 Boost.Asio 接入同一 Reactor。事件循环处理分帧、读写缓冲和截止时间，RPC 与数据库操作由各自的工作线程执行。[Reactor 核心](server/src/reactor_core.cpp)
+- **任务状态和请求重试**。受教、试练和发帖由 C++ 校验。SQLite 在同一事务中保存状态与请求结果，断线后用相同请求 ID 和参数可重放结果，并发请帖只发一张。[任务与持久化](server/src/quest.cpp)
+- **Agent 工具调用**。C++ 将任务状态及该玩家与 NPC 的最近四轮对话发给 Python。Agent 可提议查进度或发试帖，C++ 验证权限并执行，再将工具结果交回 Agent 生成台词。[后端协议与模型配置](docs/backend.md)
+
+## 性能与模型评测
+
+| 场景 | 已记录结果 |
 |---|---|
-| 院内探索 | 俯视场景、三名原创角色、自由走动、建筑碰撞、靠近提示、键盘交谈。手札显示当前进度。 |
-| 院内任务 | 教习对话、三式顺序校验、错误反馈、请取试帖、断线重试和重启恢复。 |
-| 切磋 | 1 对 1 虚构游戏对练，含走位、出招、格挡、闪避、气力、双方体力、对手蓄势、胜负、重试和退出。胜负标记保留在当次运行。 |
-| C++ 服务端 | 非阻塞 TCP、长度帧、连接代次、截止时间、有界队列和停机排空。Linux 使用 LT epoll 与 eventfd，Windows 和 macOS 使用 Boost.Asio。 |
-| SQLite | 独立数据库工作线程、合规任务状态迁移、幂等请求、并发发帖防重、档案凭证和重启恢复。历史协议仍支持墓口验帖，当前客户端展示全真教内院。 |
-| Agent | C++ 经 gRPC/Protobuf 调用 Python。按玩家与 NPC 隔离最近四轮历史，支持查进度、发帖工具提议、回传结果和备用答复。C++ 校验并执行实际操作。 |
-| 评测 | 固定到达率压测、慢 Mock 对照、真实模型结构化输出及回忆对照。默认采用离线 Mock，常规试玩无需密钥。 |
+| WSL2 状态查询 | 跨平台改动前的 Release 构建，48 条长连接，三轮 **9,600/9,600** 成功，**400 QPS**，P95 **2.98–3.26 ms**，P99 **3.41–4.22 ms**。统计含客户端排队。 |
+| 状态查询与慢 Agent 并行 | 在同负载叠加每秒一次耗时 350 ms 的 Mock 对话，状态查询仍为 **400 QPS**，P99 **15.43–17.08 ms**。 |
+| 本机模型评测 | Qwen2.5 1.5B 在 Windows CPU 上 **58/60** 次输出格式有效，合法输出 P95 **1.78 秒**。查进度工具选择 **0/12**，发帖工具选择 **0/3**，试玩默认使用 Mock。 |
+
+[方法、测试范围、原始记录和复现命令](benchmarks/README.md)
 
 ## 本地运行
 
@@ -140,15 +156,7 @@ New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
 .\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --path client
 ```
 
-**操作**　WASD 或方向键走动，靠近 NPC 按 E。切磋用 J 出招、K 格挡、空格闪避、Esc 退出。输入对话时按 Esc 回到走动。 [试玩步骤](docs/quanzhen-play.md)
-
-## 架构和验收
-
-```text
-Godot ── TCP 长度帧 ── C++ Reactor
-                       ├─ 有界 Agent 队列 ── gRPC ── Python Agent
-                       └─ 独立数据库队列 ── SQLite
-```
+## 验收与复现
 
 CTest 覆盖任务、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
 
@@ -159,14 +167,7 @@ godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build
 godot --headless --path client -- --resume-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
 ```
 
-[后端协议与可选模型配置](docs/backend.md) · [交付记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
-
-## 性能与模型评测
-
-- 跨平台改动前的 WSL2 测量使用 48 条长连接与 Release 构建，三轮共 **9,600/9,600** 条状态查询成功。**400 QPS，P95 2.98–3.26 ms，P99 3.41–4.22 ms**。同负载叠加每秒一次 350 ms 的 Mock 对话，状态查询仍为 400 QPS，P99 为 15.43–17.08 ms。统计含客户端排队，这是一档已验证负载。
-- Qwen2.5 1.5B 在 Windows 本机 CPU 上实测 **58/60** 次输出格式有效，合法输出 P95 **1.78 秒**。查进度与发帖的工具选择分别为 0/12、0/3。离线 Mock 因此仍是默认试玩模式。模型往返测试独立于 C++ QPS。
-
-[方法、原始记录和复现命令](benchmarks/README.md)
+[交付验收记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
 
 ## 致谢与素材
 
