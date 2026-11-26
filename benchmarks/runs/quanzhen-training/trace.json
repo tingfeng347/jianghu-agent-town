@@ -1,0 +1,68 @@
+{
+  "status400-chat0-r1": {
+    "status_ok": 12000,
+    "chat_ok": 0,
+    "slowest_n": 120,
+    "all_db_queue_ms": {
+      "median": 0.042,
+      "p95": 0.064,
+      "p99": 0.259
+    },
+    "slowest_1_percent": {
+      "e2e_ms": {
+        "median": 4.509,
+        "p95": 7.076,
+        "p99": 7.752
+      },
+      "db_queue_ms": {
+        "median": 0.059,
+        "p95": 3.285,
+        "p99": 4.0
+      },
+      "db_work_ms": {
+        "median": 2.476,
+        "p95": 5.887,
+        "p99": 6.984
+      },
+      "start_lag_ms": {
+        "median": 0.902,
+        "p95": 1.805,
+        "p99": 3.828
+      },
+      "within_50ms_of_chat_reply": null
+    }
+  },
+  "status400-chat1-r1": {
+    "status_ok": 12000,
+    "chat_ok": 30,
+    "slowest_n": 120,
+    "all_db_queue_ms": {
+      "median": 0.041,
+      "p95": 0.915,
+      "p99": 14.487
+    },
+    "slowest_1_percent": {
+      "e2e_ms": {
+        "median": 19.835,
+        "p95": 24.461,
+        "p99": 26.231
+      },
+      "db_queue_ms": {
+        "median": 16.808,
+        "p95": 22.316,
+        "p99": 23.825
+      },
+      "db_work_ms": {
+        "median": 1.305,
+        "p95": 1.716,
+        "p99": 1.913
+      },
+      "start_lag_ms": {
+        "median": 0.721,
+        "p95": 3.997,
+        "p99": 4.981
+      },
+      "within_50ms_of_chat_reply": 120
+    }
+  }
+}

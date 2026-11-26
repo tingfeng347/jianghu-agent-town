@@ -4,8 +4,10 @@ import asyncio
 from contextlib import suppress
 import csv
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import selectors
@@ -45,13 +47,23 @@ async def authenticate(port):
     return reader, writer
 
 
-async def run_case(port, options, rate, chat_rate, run):
+def process_sample(pids):
+    sample = {}
+    for name, pid in pids.items():
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        sample[name] = {"ticks": int(stat[11]) + int(stat[12]),
+                        "rss_kib": int(stat[21]) * os.sysconf("SC_PAGE_SIZE") // 1024}
+    return sample
+
+
+async def run_case(port, options, rate, chat_rate, run, pids):
     loop = asyncio.get_running_loop()
     status_lane = asyncio.Queue(maxsize=options.connections)
     chat_lane = asyncio.Queue(maxsize=8)
     rows = []
     count = 0
     dispatch_end = 0.0
+    resource_samples = []
 
     async def worker(lane, op, index, ready):
         try:
@@ -67,6 +79,7 @@ async def run_case(port, options, rate, chat_rate, run):
                     return
                 request_no, planned, measured = job
                 started = loop.time()
+                timing = {}
                 try:
                     if peer is None:
                         peer = await authenticate(port)
@@ -76,6 +89,7 @@ async def run_case(port, options, rate, chat_rate, run):
                     outcome = "ok" if result.get("ok") else result.get("error", "protocol_error")
                     if result.get("degraded"):
                         outcome = "degraded"
+                    timing = result.get("timing_us", {})
                 except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError) as exc:
                     outcome = "client_timeout" if isinstance(exc, asyncio.TimeoutError) else "client_io"
                     if peer:
@@ -85,7 +99,8 @@ async def run_case(port, options, rate, chat_rate, run):
                     peer = None
                 if measured:
                     rows.append((op, request_no, outcome, (loop.time() - planned) * 1000,
-                                 (started - planned) * 1000))
+                                 (started - planned) * 1000, timing.get("db_queue", ""),
+                                 timing.get("db_work", "")))
         finally:
             if peer:
                 peer[1].close()
@@ -103,13 +118,13 @@ async def run_case(port, options, rate, chat_rate, run):
                 count += 1
             if loop.time() >= start + duration:
                 if measured:
-                    rows.append((op, index, "scheduler_late", "", ""))
+                    rows.append((op, index, "scheduler_late", "", "", "", ""))
                 continue
             try:
                 lane.put_nowait((index, intended, measured))
             except asyncio.QueueFull:
                 if measured:
-                    rows.append((op, index, "client_drop", "", ""))
+                    rows.append((op, index, "client_drop", "", "", "", ""))
         dispatch_end = max(dispatch_end, loop.time())
 
     jobs = []
@@ -123,10 +138,17 @@ async def run_case(port, options, rate, chat_rate, run):
     try:
         await asyncio.gather(*ready)
         start = loop.time() + 0.05
+
+        async def sample_resources():
+            window = start + options.warmup
+            for offset in range(options.duration * 4 + 1):
+                await asyncio.sleep(max(0, window + offset / 4 - loop.time()))
+                resource_samples.append({"time_seconds": loop.time() - window, **process_sample(pids)})
+
         producers = [producer(status_lane, "status", rate, start)]
         if chat_rate:
             producers.append(producer(chat_lane, "chat", chat_rate, start))
-        await asyncio.gather(*producers)
+        await asyncio.gather(*producers, sample_resources())
         for _ in range(options.connections):
             await status_lane.put(None)
         if chat_rate:
@@ -134,7 +156,7 @@ async def run_case(port, options, rate, chat_rate, run):
                 await chat_lane.put(None)
         await asyncio.gather(*jobs)
         return rows, {"run": run, "planned_status": count, "scheduler_overrun_ms":
-                      max(0.0, (dispatch_end - start - options.warmup - options.duration) * 1000)}
+                      max(0.0, (dispatch_end - start - options.warmup - options.duration) * 1000)}, resource_samples
     finally:
         for job in jobs:
             if not job.done():
@@ -172,6 +194,9 @@ def main():
     parser.add_argument("--chat-rate", type=int, default=2)
     parser.add_argument("--mock-delay-ms", type=int, default=350)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--revision", help="Commit or working tree identifier for the tested binary")
+    parser.add_argument("--against", type=Path, help="Pair each run with this candidate binary")
+    parser.add_argument("--against-revision", help="Commit or working tree identifier for the candidate")
     options = parser.parse_args()
     if not 1 <= options.connections <= 128 or min(
             *options.rates, options.duration, options.repeats, options.mixed_rate, options.chat_rate) < 1:
@@ -179,17 +204,27 @@ def main():
     if not 0 <= options.warmup or not 0 <= options.mock_delay_ms <= 1000:
         parser.error("invalid warmup or Mock delay")
     options.output.mkdir(parents=True, exist_ok=False)
+    binaries = {"baseline" if options.against else "single": (options.server, options.revision)}
+    if options.against:
+        binaries["candidate"] = (options.against, options.against_revision)
     model = next((line.split(":", 1)[-1].strip()
                  for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), "")
     settings = {"time_utc": datetime.now(timezone.utc).isoformat(), "host_cpu": model,
                 "kernel": platform.release(), "python": platform.python_version(),
                 "connections": options.connections, "warmup_seconds": options.warmup,
                 "measurement_seconds": options.duration, "repeats": options.repeats,
-                "mixed_mock_delay_ms": options.mock_delay_ms, "cases": []}
+                "mixed_mock_delay_ms": options.mock_delay_ms, "revision": options.revision,
+                "trace_status": "ZHONGNAN_TRACE_STATUS" in os.environ,
+                "binaries": {label: {"revision": revision, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                             for label, (path, revision) in binaries.items()},
+                "resource_sample_interval_seconds": 0.25, "cases": []}
     cases = [(rate, 0) for rate in options.rates] + [(options.mixed_rate, options.chat_rate)]
-    for rate, chat_rate in cases:
-        for rep in range(1, options.repeats + 1):
-            name = f"status{rate}-chat{chat_rate}-r{rep}"
+    for rep in range(1, options.repeats + 1):
+        order = list(binaries) if rep % 2 else list(reversed(binaries))
+        for rate, chat_rate, label in ((rate, chat, label) for rate, chat in cases for label in order):
+            suffix = "" if label == "single" else f"-{label}"
+            name = f"status{rate}-chat{chat_rate}-r{rep}{suffix}"
+            server, _ = binaries[label]
             with tempfile.TemporaryDirectory(dir=options.output) as temporary:
                 cmd = [sys.executable, "-B", str(ROOT / "agent/rpc_server.py"), "--port", "0",
                        "--delay-ms", str(options.mock_delay_ms if chat_rate else 0)]
@@ -199,15 +234,27 @@ def main():
                         raise RuntimeError("Agent did not report its port within 8 seconds")
                     agent_port = int(agent.stdout.readline())
                     port = choose_port()
-                    with running([str(options.server.resolve()), str(port), str(agent_port),
+                    with running([str(server.resolve()), str(port), str(agent_port),
                                   str(Path(temporary).resolve() / "bench.sqlite3")]) as game:
                         wait_for_game(game, port)
-                        rows, info = asyncio.run(run_case(port, options, rate, chat_rate, name))
+                        pids = {"cpp": game.pid, "agent": agent.pid, "load": os.getpid()}
+                        rows, info, samples = asyncio.run(run_case(port, options, rate, chat_rate, name, pids))
+            (options.output / f"{name}-resources.json").write_text(
+                json.dumps(samples, indent=2) + "\n", encoding="utf-8")
+            first, last = samples[0], samples[-1]
+            seconds = last["time_seconds"] - first["time_seconds"]
+            info["resources"] = {name: {
+                "cpu_percent_one_core": round(100 * (last[name]["ticks"] - first[name]["ticks"])
+                                              / os.sysconf("SC_CLK_TCK") / seconds, 2),
+                "peak_sampled_rss_kib": max(sample[name]["rss_kib"] for sample in samples),
+            } for name in pids}
             with (options.output / f"{name}.csv").open("w", newline="") as table:
                 writer = csv.writer(table)
-                writer.writerow(("op", "number", "result", "from_schedule_ms", "start_lag_ms"))
+                writer.writerow(("op", "number", "result", "from_schedule_ms", "start_lag_ms",
+                                 "db_queue_us", "db_work_us"))
                 writer.writerows(rows)
-            info.update(rate_status=rate, rate_chat=chat_rate, status=summarize(rows, "status", options.duration))
+            info.update(binary=label, rate_status=rate, rate_chat=chat_rate,
+                        status=summarize(rows, "status", options.duration))
             if chat_rate:
                 info["chat"] = summarize(rows, "chat", options.duration)
             settings["cases"].append(info)
