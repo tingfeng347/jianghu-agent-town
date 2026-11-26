@@ -4,10 +4,25 @@ const Courtyard = preload("res://courtyard.gd")
 const Palette = preload("res://ink_theme.gd")
 const GameConnection = preload("res://game_connection.gd")
 const STAGES := ["untrained", "taught", "qualified", "permit_issued", "tomb_verified"]
-const STEPS := ["向教习请教", "完成三式试练", "向教习请取试帖", "完成院内切磋"]
-const NPC_NAMES := {"instructor": "全真教习"}
+const STEPS := ["拜师学全真剑法", "完成三式试练", "向师父请取试帖", "与明远师兄切磋"]
+const NPC_NAMES := {"instructor": "全真教习", "senior": "清和师兄", "disciple": "明远师兄",
+	"keeper": "古墓守门人", "vendor": "茶铺掌柜", "trail": "山门外驿道"}
 const GUIDE := {
-	"instructor": "初来终南山？往前走，到我身边，我先教你三式。"
+	"instructor": "初来终南山？往前走，到我身边，我先教你全真剑法三式。",
+	"senior": "看清招式再出剑。左起、右收、确认式，再练一遍，外功便多一分。",
+	"disciple": "来练武坪试试剑。等我收招时靠近，再出手。",
+	"keeper": "崖壁里那道石门通往旧石室。带了全真试帖的话，请到阶下给我看。",
+	"vendor": "刚下山？喝碗热茶。沿街还有布铺和粮摊，西头接上山的路。",
+	"trail": "下了山门石阶，左边沿松林去古墓，右边沿驿道下山入市。"
+}
+const LOCATION_NAMES := {"courtyard": "全真教内院", "trail": "山门外驿道",
+	"tomb": "活死人墓入口", "market": "山下市街"}
+const ROUTE_ACTIONS := {
+	"gate_out": ["trail", "走出全真山门"],
+	"gate_in": ["courtyard", "回全真教内院"],
+	"tomb_path": ["tomb", "沿松林山径去古墓"],
+	"market_path": ["market", "下山去市街"],
+	"return_path": ["trail", "返回山门外驿道"]
 }
 const ERRORS := {
 	"connection_lost": "连接中断。可以重新连接并恢复档案。",
@@ -18,7 +33,13 @@ const ERRORS := {
 	"invalid_moves": "顺序有误。按左、右、确认的顺序重试。",
 	"invalid_permit": "试帖未通过查验。可同步进度后重试。",
 	"trial_not_qualified": "先完成练武坪的试练，再请取试帖。",
-	"tool_forbidden": "试帖由练武坪的教习发放。"
+	"tool_forbidden": "试帖由练武坪的教习发放。",
+	"travel_locked": "出山先要取得试帖，并练到内力 30、外功 20。",
+	"use_mountain_trail": "请从全真山门外的驿道往返。",
+	"courtyard_required": "请回到全真教内院再练功。",
+	"no_elixir": "行囊里的培元丹已用完。",
+	"inner_full": "内力已满，培元丹留待以后。",
+	"training_in_other_window": "此档案已在另一个窗口继续，请切换过去。"
 }
 
 var connection := GameConnection.new()
@@ -26,6 +47,9 @@ var place := "instructor"
 var stage := -1
 var permit := ""
 var busy := false
+var heartbeating := false
+var live_growth := false
+var growth := {}
 var connected := false
 var invalid_profile := false
 var test_mode := false
@@ -36,6 +60,11 @@ var conversations := {}
 var status_text: Label
 var feedback_text: Label
 var location_text: Label
+var header_location: Label
+var growth_text: Label
+var gate_text: Label
+var sit_button: Button
+var elixir_button: Button
 var yard: Control
 var arena_hint: Label
 var duel_panel: VBoxContainer
@@ -62,10 +91,11 @@ var serif: Font
 
 
 func _ready() -> void:
-	get_window().title = "终南山 · 全真教内院"
+	get_window().title = "终南山 · 全真学艺"
 	var probe := false
 	var smoke := false
 	var resume_smoke := false
+	var training_smoke := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--probe="):
 			connection.port = arg.trim_prefix("--probe=").to_int()
@@ -76,17 +106,29 @@ func _ready() -> void:
 		elif arg.begins_with("--resume-smoke="):
 			connection.port = arg.trim_prefix("--resume-smoke=").to_int()
 			resume_smoke = true
+		elif arg.begins_with("--training-smoke="):
+			connection.port = arg.trim_prefix("--training-smoke=").to_int()
+			training_smoke = true
 		elif arg.begins_with("--test-profile="):
 			profile_path = arg.trim_prefix("--test-profile=")
-	test_mode = probe or smoke or resume_smoke or OS.get_cmdline_user_args().has("--review")
+	test_mode = probe or smoke or resume_smoke or training_smoke or OS.get_cmdline_user_args().has("--review")
+	live_growth = not test_mode or training_smoke
 	add_child(connection)
 	build_ui()
+	if live_growth:
+		var heartbeat := Timer.new()
+		heartbeat.wait_time = 2.0
+		heartbeat.autostart = true
+		heartbeat.timeout.connect(sync_growth)
+		add_child(heartbeat)
 	if probe:
 		run_probe.call_deferred()
 	elif smoke:
 		run_quest_smoke.call_deferred()
 	elif resume_smoke:
 		run_resume_smoke.call_deferred()
+	elif training_smoke:
+		run_training_smoke.call_deferred()
 	elif OS.get_cmdline_user_args().has("--review"):
 		run_review.call_deferred()
 	else:
@@ -161,7 +203,8 @@ func build_ui() -> void:
 	seal.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	seal.add_child(label("終南", 20, Palette.WHITE, true))
 	header.add_child(label("终南山", 38, Palette.INK, true))
-	header.add_child(label("全真教内院", 21, Palette.RED, true))
+	header_location = label("全真教内院", 21, Palette.RED, true)
+	header.add_child(header_location)
 	var header_space := Control.new()
 	header_space.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(header_space)
@@ -199,6 +242,7 @@ func make_map(parent: Control) -> void:
 	yard.nearby_changed.connect(on_nearby)
 	yard.interacted.connect(interact_with)
 	yard.match_changed.connect(update_duel)
+	yard.meditation_interrupted.connect(stop_meditating)
 	var banner := panel(layout, Palette.DARK, Color.TRANSPARENT, 7)
 	arena_hint = label("WASD / 方向键  行走　·　E  交谈", 15, Palette.WHITE)
 	banner.add_child(arena_hint)
@@ -243,15 +287,32 @@ func make_dialogue(parent: Control) -> void:
 func make_journal(parent: Control) -> void:
 	var frame := panel(parent, Palette.PAPER, Palette.RULE, 17)
 	frame.custom_minimum_size.x = 304
-	var layout := column(frame, 11)
-	layout.add_child(label("行旅手札", 29, Palette.INK, true))
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	frame.add_child(scroll)
+	var layout := column(scroll, 8)
+	layout.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	layout.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	layout.add_child(label("行旅手札", 25, Palette.INK, true))
 	location_text = label("", 15, Palette.MUTED)
 	location_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layout.add_child(location_text)
+	growth_text = label("", 17, Palette.INK, true)
+	layout.add_child(growth_text)
+	gate_text = label("", 14, Palette.MUTED)
+	gate_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	layout.add_child(gate_text)
+	var cultivation := HBoxContainer.new()
+	layout.add_child(cultivation)
+	sit_button = button("打坐", toggle_meditation)
+	elixir_button = button("服培元丹", use_elixir)
+	for control in [sit_button, elixir_button]:
+		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cultivation.add_child(control)
 	line(layout, Palette.RULE)
 	for i in range(STEPS.size()):
 		var row := label("", 17)
-		row.custom_minimum_size.y = 38
+		row.custom_minimum_size.y = 27
 		layout.add_child(row)
 		rows.append(row)
 	line(layout, Palette.RULE)
@@ -312,33 +373,89 @@ func update_yard_input() -> void:
 
 func on_nearby(role: String) -> void:
 	role_nearby = role
-	if role == "instructor":
-		arena_hint.text = "E  与全真教习交谈"
-	elif role == "disciple":
-		arena_hint.text = "E  与陪练弟子交谈"
-	else:
-		arena_hint.text = "WASD / 方向键  行走　·　E  交谈"
+	var prompts := {"instructor": "E  与师父交谈", "disciple": "E  与明远师兄切磋",
+		"senior": "E  随清和师兄练剑",
+		"visitor": "E  交谈"}
+	arena_hint.text = "E  " + ROUTE_ACTIONS[role][1] if ROUTE_ACTIONS.has(role) else (
+		prompts.get(role, "WASD / 方向键  行走　·　E  交互"))
+	var conversations_by_role := {"instructor": "instructor", "disciple": "disciple", "senior": "senior",
+		"visitor": "keeper" if yard.scene == "tomb" else "vendor"}
+	var npc: String = conversations_by_role.get(role, place)
+	if npc != place:
+		set_conversation(npc)
 	refresh()
 
 
+func set_conversation(npc: String) -> void:
+	place = npc
+	npc_text.text = NPC_NAMES[npc]
+	show_conversation()
+
+
 func interact_with(role: String) -> void:
-	if busy:
+	if busy or not connected or not pending.is_empty():
+		return
+	if yard.meditating:
+		stop_meditating()
+		return
+	if ROUTE_ACTIONS.has(role):
+		try_travel(role)
 		return
 	match role:
 		"instructor":
-			if stage in [0, 2] and connected and pending.is_empty():
+			if stage in [0, 2]:
 				primary_action()
-			elif connected:
+			elif stage != 1:
 				input.grab_focus()
+		"senior":
+			announce("选左 → 右 → 确认式，再提交练剑。" if stage >= 1 else "先随师父学习全真剑法。")
 		"disciple":
-			if stage >= 3 and pending.is_empty():
+			if stage >= 3:
 				start_sparring()
 			else:
 				announce("弟子正在等你向教习领帖。")
+		"visitor":
+			if yard.scene == "tomb":
+				if stage == 3:
+					begin_request("verify", {"permit": permit})
+				else:
+					input.grab_focus()
+			else:
+				announce("掌柜添了一碗热茶。沿市街西头可返回山门外。")
+
+
+func try_travel(role: String) -> void:
+	if role == "gate_out" and not growth.get("can_travel", false):
+		announce(ERRORS["travel_locked"])
+		return
+	begin_request("travel", {"destination": ROUTE_ACTIONS[role][0]})
+
+
+func set_meditation(enabled: bool) -> void:
+	if not busy and connected and pending.is_empty() and yard.scene == "courtyard" and yard.duel.state != "active":
+		input.release_focus()
+		begin_request("meditate", {"enabled": enabled})
+
+
+func toggle_meditation() -> void:
+	set_meditation(not yard.meditating)
+
+
+func stop_meditating() -> void:
+	set_meditation(false)
+
+
+func use_elixir() -> void:
+	if connected and not busy and yard.duel.state != "active" and growth.get("elixirs", 0) > 0:
+		begin_request("elixir", {})
 
 
 func start_sparring() -> void:
+	if yard.meditating or yard.scene != "courtyard":
+		return
 	input.release_focus()
+	yard.duel.strike_bonus = mini(5, int(float(growth.get("outer", 0)) / 10.0))
+	yard.duel.breath_bonus = minf(5.0, float(growth.get("inner", 0)) / 10.0)
 	yard.start_duel()
 
 
@@ -374,35 +491,56 @@ func update_duel() -> void:
 func refresh() -> void:
 	var fighting: bool = yard.duel.state == "active"
 	var ended: bool = yard.duel.state in ["won", "lost"]
-	location_text.text = "所在地点  全真教 · 内院"
+	var home: bool = yard.scene == "courtyard"
+	header_location.text = LOCATION_NAMES[yard.scene]
+	location_text.text = "所在地点  " + LOCATION_NAMES[yard.scene]
+	growth_text.text = "内力 —    外功 —    武力 —" if growth.is_empty() else (
+		"内力 %d    外功 %d    武力 %d" % [growth["inner"], growth["outer"], growth["power"]])
+	gate_text.text = ("左往古墓 · 右往市街 · 北回全真教" if yard.scene == "trail" else
+		"由路标返回山门外驿道" if not home else
+		"打坐中 · 移动可起身" if yard.meditating else
+		"可从内院南侧山门出山" if growth.get("can_travel", false) else
+		"出山需试帖、内力 %d、外功 %d" % [
+			growth.get("inner_required", 30), growth.get("outer_required", 20)])
+	sit_button.text = "起身" if yard.meditating else "打坐 · 三倍"
+	sit_button.disabled = busy or not connected or not pending.is_empty()
+	sit_button.visible = home and not fighting
+	elixir_button.text = "培元丹 ×%d" % growth.get("elixirs", 0)
+	elixir_button.disabled = (busy or not connected or not pending.is_empty()
+		or growth.get("elixirs", 0) == 0 or growth.get("inner", 0) >= 100)
+	elixir_button.visible = not fighting
 	for i in range(rows.size()):
 		var done := duel_complete if i == 3 else stage > i
 		var current := stage >= 3 if i == 3 else stage == i
 		var state := "已完成" if done else ("当前" if current else ("待同步" if stage < 0 else "待完成"))
 		rows[i].text = "%s  ·  %s" % [STEPS[i], state]
 		rows[i].add_theme_color_override("font_color", Palette.RED if current and not done else Palette.MUTED)
+		rows[i].visible = home and not fighting
 	sync_button.text = "新建档案" if invalid_profile else ("同步进度" if connected else "重新连接")
 	sync_button.disabled = busy or fighting
-	var practicing := stage == 1 and not fighting
+	var practicing: bool = (home and stage >= 1 and not fighting and not ended and not yard.meditating
+		and role_nearby in ["instructor", "senior"])
 	practice_box.visible = practicing
 	submit_moves.visible = practicing
-	submit_moves.disabled = busy or not connected or moves.size() != 3 or role_nearby != "instructor"
+	submit_moves.text = "提交试练" if stage == 1 else "练剑  ·  外功 +10"
+	submit_moves.disabled = busy or not connected or not pending.is_empty() or moves.size() != 3
 	for key in practice_box.get_children():
-		key.disabled = busy or role_nearby != "instructor"
+		key.disabled = busy
 	move_text.visible = practicing
 	if practicing:
 		var names := {"left": "左", "right": "右", "confirm": "确认"}
 		var shown := PackedStringArray()
 		for move in moves:
 			shown.append(names[move])
-		move_text.text = "走近教习，按左 → 右 → 确认\n已选：" + ("请选择三式" if shown.is_empty() else " → ".join(shown))
+		move_text.text = "全真剑法  左 → 右 → 确认\n已选：" + ("请选择三式" if shown.is_empty() else " → ".join(shown))
 	duel_panel.visible = fighting or ended
-	var can_chat := connected and not busy and pending.is_empty() and role_nearby == "instructor" and not fighting
+	var can_chat := can_send_dialogue() and not fighting
+	input.get_parent().visible = home or yard.scene == "tomb"
 	input.editable = can_chat
-	input.placeholder_text = "与全真教习交谈…" if can_chat else "走近全真教习即可交谈"
+	input.placeholder_text = "与%s交谈…" % NPC_NAMES[place] if can_chat else "走近师父或古墓守门人即可交谈"
 	send_button.disabled = not can_chat
 	action.disabled = busy or fighting
-	action.visible = not fighting and (not practicing or not pending.is_empty())
+	action.visible = not fighting
 	if fighting:
 		return
 	if invalid_profile:
@@ -411,14 +549,27 @@ func refresh() -> void:
 		action.text = "重试上次请求"
 	elif not connected:
 		action.text = "连接山门"
+	elif yard.meditating:
+		action.text = "结束打坐"
 	elif ended:
 		action.text = "再切磋一场"
+	elif ROUTE_ACTIONS.has(role_nearby):
+		action.text = ROUTE_ACTIONS[role_nearby][1]
+	elif role_nearby == "visitor":
+		action.text = "与守门人交谈" if yard.scene == "tomb" else "在茶铺歇脚"
+	elif not home:
+		action.visible = false
 	elif stage == 0 or stage == 2:
 		action.text = "走近全真教习" if role_nearby != "instructor" else (
 			"向教习请教" if stage == 0 else "向教习请取试帖")
 		action.disabled = action.disabled or role_nearby != "instructor"
+	elif stage == 1:
+		action.text = "找师父或清和师兄练剑"
+		action.visible = not practicing
+		action.disabled = true
 	elif stage >= 3:
 		action.text = "开始切磋" if role_nearby == "disciple" else "走向陪练弟子"
+		action.visible = not practicing
 		action.disabled = action.disabled or role_nearby != "disciple"
 
 
@@ -470,11 +621,37 @@ func update_snapshot(answer: Dictionary) -> void:
 		stage = received
 		if answer.has("permit"):
 			permit = answer["permit"]
+	if answer.has("growth"):
+		growth = answer["growth"]
+		yard.meditating = growth.get("meditating", false)
+		var destination: String = growth.get("scene", "courtyard")
+		if destination != yard.scene:
+			input.release_focus()
+			set_conversation({"courtyard": "instructor", "trail": "trail", "tomb": "keeper", "market": "vendor"}[destination])
+			yard.show_scene(destination)
+
+
+func sync_growth() -> void:
+	if busy or heartbeating or not connected:
+		return
+	heartbeating = true
+	var answer := await connection.request("growth", {}, connection.new_id())
+	heartbeating = false
+	if answer.get("ok"):
+		update_snapshot(answer)
+	elif answer.get("error") == "connection_lost":
+		connected = false
+		yard.meditating = false
+		announce(error_text(answer))
+	refresh()
 
 
 func sync_profile() -> void:
 	if busy:
 		return
+	busy = true
+	while heartbeating:
+		await get_tree().process_frame
 	if invalid_profile:
 		connection.profile_token = ""
 		connection.close()
@@ -483,9 +660,11 @@ func sync_profile() -> void:
 		pending.clear()
 		conversations.clear()
 		moves.clear()
-		show_conversation()
+		growth.clear()
+		yard.meditating = false
+		yard.show_scene("courtyard")
+		set_conversation("instructor")
 		invalid_profile = false
-	busy = true
 	announce("正在读取档案…")
 	refresh()
 	var answer := await connection.bind_profile()
@@ -493,6 +672,9 @@ func sync_profile() -> void:
 	if answer.get("ok", false):
 		saved = save_profile()
 		answer = await connection.request("status", {}, connection.new_id())
+		if answer.get("ok", false):
+			update_snapshot(answer)
+			answer = await connection.request("growth", {}, connection.new_id())
 	connected = answer.get("ok", false)
 	invalid_profile = answer.get("error") == "invalid_token"
 	if connected:
@@ -530,8 +712,12 @@ func primary_action() -> void:
 		retry_pending()
 	elif not connected:
 		sync_profile()
+	elif yard.meditating:
+		stop_meditating()
 	elif yard.duel.state in ["won", "lost"]:
 		start_sparring()
+	elif ROUTE_ACTIONS.has(role_nearby) or role_nearby == "visitor":
+		interact_with(role_nearby)
 	elif role_nearby == "instructor" and stage == 0:
 		begin_request("learn", {})
 	elif role_nearby == "instructor" and stage == 2:
@@ -549,13 +735,19 @@ func add_move(move: String) -> void:
 
 
 func submit_practice() -> void:
-	if not busy and pending.is_empty() and moves.size() == 3 and role_nearby == "instructor":
+	if not busy and connected and pending.is_empty() and not yard.meditating and moves.size() == 3 \
+			and practice_box.visible and role_nearby in ["instructor", "senior"]:
 		begin_request("practice", {"moves": moves.duplicate()})
+
+
+func can_send_dialogue() -> bool:
+	return (connected and not busy and pending.is_empty() and not yard.meditating
+		and (role_nearby == "instructor" or (role_nearby == "visitor" and yard.scene == "tomb")))
 
 
 func send_dialogue() -> void:
 	var text := input.text.strip_edges()
-	if not connected or busy or role_nearby != "instructor" or not pending.is_empty() or text.is_empty():
+	if not can_send_dialogue() or text.is_empty():
 		return
 	if text.to_utf8_buffer().size() > 512:
 		announce("消息超过 512 字节，请缩短后发送。")
@@ -581,6 +773,8 @@ func retry_pending() -> void:
 	if busy or pending.is_empty():
 		return
 	busy = true
+	while heartbeating:
+		await get_tree().process_frame
 	announce("正在办理…")
 	refresh()
 	var request := pending
@@ -591,6 +785,8 @@ func retry_pending() -> void:
 		answer = await connection.request(request["op"], request["fields"], request["id"])
 	var error: String = answer.get("error", "")
 	connected = error != "connection_lost" and error != "invalid_token"
+	if not connected:
+		yard.meditating = false
 	invalid_profile = error == "invalid_token"
 	if answer.get("ok", false):
 		update_snapshot(answer)
@@ -614,15 +810,31 @@ func on_success(request: Dictionary, answer: Dictionary) -> void:
 			append_dialogue("instructor", NPC_NAMES["instructor"], "记住次序：左、右、确认。", false)
 		"practice":
 			moves.clear()
-			announce("试练合格")
+			announce("全真剑法试练合格，外功现为 %d。" % growth.get("outer", 0))
+		"meditate":
+			if yard.meditating:
+				announce("吐纳静坐，内力以三倍速度增长。")
+			elif request["fields"]["enabled"]:
+				announce("打坐随连接结束，可重新开始。")
+			else:
+				announce("已起身，恢复自然增长。")
+		"elixir":
+			announce("已服下一枚培元丹，内力增加至 %d。" % growth.get("inner", 0))
+		"travel":
+			announce("已抵达" + LOCATION_NAMES[yard.scene] + "。")
+		"verify":
+			announce("守门人已验过试帖。")
+			append_dialogue("keeper", NPC_NAMES["keeper"], "试帖无误。石门今日闭着，可在此稍作歇息。", false)
 		"chat":
 			var npc: String = request["fields"]["npc"]
 			append_dialogue(npc, NPC_NAMES[npc], answer.get("reply", ""), false, answer.get("degraded", false))
 			var tool: Dictionary = answer.get("tool_result", {})
 			if not tool.is_empty() and not tool.get("ok", false):
 				announce(error_text(tool))
+			elif npc == "instructor" and answer.has("permit"):
+				announce("已取得试帖，去右侧找陪练弟子。")
 			else:
-				announce("已取得试帖，去右侧找陪练弟子。" if answer.has("permit") else "山门已连接")
+				announce("山门已连接")
 
 
 func run_probe() -> void:
@@ -741,11 +953,153 @@ func press_yard_key(key_code: Key) -> void:
 	get_viewport().push_input(event, true)
 
 
+func run_training_smoke() -> void:
+	await sync_profile()
+	if not connected or growth.get("outer") != 0:
+		fail_test("初始化新养成档案")
+		return
+	await walk_to(Vector2(500, 538))
+	press_yard_key(KEY_E)
+	if yard.scene != "courtyard" or not feedback_text.text.contains("出山"):
+		fail_test("未达条件拦截山门")
+		return
+	await walk_to(Vector2(350, 518))
+	await walk_for("walk_up", 18)
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	select_sword_form()
+	await wait_for_request()
+	if stage != 2 or growth.get("outer") != 10:
+		fail_test("师父教授全真剑法")
+		return
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	await walk_for("walk_right", 40)
+	await walk_for("walk_up", 10)
+	if role_nearby != "senior":
+		fail_test("走近清和师兄")
+		return
+	press_yard_key(KEY_E)
+	select_sword_form()
+	await wait_for_request()
+	if stage != 3 or growth.get("outer") != 20:
+		fail_test("师兄陪练及外功到账")
+		return
+	var previous_inner: int = int(growth["inner"])
+	elixir_button.pressed.emit()
+	await wait_for_request()
+	if growth.get("elixirs") != 0 or growth.get("inner", 0) < previous_inner + 12:
+		fail_test("服用培元丹")
+		return
+	sit_button.pressed.emit()
+	await wait_for_request()
+	if not yard.meditating:
+		fail_test("进入打坐")
+		return
+	for i in 6:
+		if growth.get("can_travel"):
+			break
+		await get_tree().create_timer(2.0).timeout
+	if not growth.get("can_travel"):
+		fail_test("在线打坐解锁出山")
+		return
+	await walk_for("walk_down", 37)
+	await wait_for_request()
+	if yard.meditating:
+		fail_test("行走时起身")
+		return
+	await walk_to(Vector2(500, 538))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "trail" or role_nearby in ["tomb_path", "market_path"]:
+		fail_test("从内院山门步入驿道")
+		return
+	await walk_to(Vector2(490, 451))
+	await walk_to(Vector2(183, 455))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "tomb":
+		fail_test("通过山径进入古墓")
+		return
+	var tomb_start: Vector2 = yard.player.position
+	await walk_to(Vector2(544, 412))
+	if yard.player.position.y >= tomb_start.y - 48 or role_nearby != "visitor":
+		fail_test("在古墓行走及寻找守门人")
+		return
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if stage != 4:
+		fail_test("古墓验帖")
+		return
+	await walk_to(Vector2(300, 520))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "trail":
+		fail_test("由古墓返回山门外驿道")
+		return
+	await walk_to(Vector2(500, 448))
+	await walk_to(Vector2(837, 438))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "market":
+		fail_test("通过下山石阶进入集市")
+		return
+	await walk_to(Vector2(697, 446))
+	press_yard_key(KEY_E)
+	if not feedback_text.text.contains("热茶"):
+		fail_test("市街茶铺交互")
+		return
+	connection.close()
+	await sync_profile()
+	if yard.scene != "market" or growth.get("outer") != 20 or growth.get("elixirs") != 0:
+		fail_test("重连保留成长及位置")
+		return
+	await walk_to(Vector2(218, 514))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "trail":
+		fail_test("由市街返回山门外驿道")
+		return
+	await walk_to(Vector2(505, 440))
+	await walk_to(Vector2(500, 221))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "courtyard":
+		fail_test("由山门外返回内院")
+		return
+	print("PASS: 真实输入覆盖练功、出山门、驿道分岔、古墓验帖、市街奉茶、原路返回和重连")
+	get_tree().quit(0)
+
+
+func select_sword_form() -> void:
+	for index in [0, 1, 2]:
+		practice_box.get_child(index).pressed.emit()
+	submit_moves.pressed.emit()
+
+
 func walk_for(binding: String, ticks: int) -> void:
 	Input.action_press(binding)
 	for i in ticks:
 		await get_tree().physics_frame
 	Input.action_release(binding)
+	await get_tree().physics_frame
+
+
+func walk_to(target: Vector2) -> void:
+	var bindings := ["walk_left", "walk_right", "walk_up", "walk_down"]
+	for frame in 230:
+		var gap: Vector2 = target - yard.player.position
+		if gap.length() < 10.0:
+			break
+		var desired := [gap.x < -5.0, gap.x > 5.0, gap.y < -5.0, gap.y > 5.0]
+		for i in bindings.size():
+			if desired[i]:
+				Input.action_press(bindings[i])
+			else:
+				Input.action_release(bindings[i])
+		await get_tree().physics_frame
+	for binding in bindings:
+		Input.action_release(binding)
 	await get_tree().physics_frame
 
 
@@ -787,6 +1141,11 @@ func run_review() -> void:
 	if OS.get_cmdline_user_args().has("--duel-preview"):
 		stage = 3
 		start_sparring()
+	for destination in ["trail", "tomb", "market"]:
+		if OS.get_cmdline_user_args().has("--" + destination + "-preview"):
+			stage = 3
+			update_snapshot({"growth": {"scene": destination, "inner": 32, "outer": 20,
+				"power": 52, "elixirs": 0, "can_travel": true}})
 	refresh()
 	if not screenshot.is_empty():
 		await get_tree().process_frame

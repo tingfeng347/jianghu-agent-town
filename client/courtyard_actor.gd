@@ -13,6 +13,10 @@ const PALETTES := {
 	"player": [Color("#355974"), Color("#253849"), Color("#7198a6"), Color("#eee3c6"), Color("#b6d6d4")],
 	"instructor": [Color("#726b60"), Color("#303d42"), Color("#9b9689"), Color("#f0dcc3"), Color("#e5bc6d")],
 	"disciple": [Color("#964b3d"), Color("#5d3433"), Color("#cb7f61"), Color("#ecd5a8"), Color("#efab7a")],
+	"senior": [Color("#526846"), Color("#303e37"), Color("#8b9d73"), Color("#f0e4c6"), Color("#c1c88c")],
+	"visitor": [Color("#74676e"), Color("#453945"), Color("#9f8897"), Color("#eee1c8"), Color("#c1afb9")],
+	"merchant": [Color("#866b48"), Color("#53402d"), Color("#b39766"), Color("#f1e0c0"), Color("#bf8d57")],
+	"traveller": [Color("#52615e"), Color("#343e40"), Color("#7f9286"), Color("#e8d9bc"), Color("#b0b9a5")],
 }
 
 var role := "player"
@@ -55,8 +59,12 @@ func _draw() -> void:
 		body.y += 1.5
 	elif action == "hit":
 		body.x -= lean * 3.0
+	elif action == "meditate":
+		body.y += 10.0
 
 	ground(palette[4])
+	if action == "meditate":
+		draw_arc(Vector2(0, -8), 26, pose_clock, pose_clock + 4.6, 24, Color("#d6e7a9b0"), 2, true)
 	boots(stride, lean)
 	robe(body, palette, back)
 	sleeves(body, palette, lean)

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,18 +30,30 @@ public:
 
     std::optional<Json> replay(std::int64_t player, const std::string& id, const std::string& op,
                                const Json& input);
-    Json perform(std::int64_t player, const std::string& id, const std::string& op,
+    Json perform(std::int64_t player, std::uint64_t connection, const std::string& id, const std::string& op,
                  const Json& input, RequestControl* control = nullptr);
+    Json cultivate(std::int64_t player, std::uint64_t connection, const std::string& id,
+                   const std::string& op, const Json& input, RequestControl* control);
     Json chat_tool(std::int64_t player, const std::string& id, const Json& input,
                    const std::string& tool, RequestControl* control = nullptr);
     Json finish_chat(std::int64_t player, const std::string& id, const Json& input,
                      const Json& response, RequestControl* control = nullptr);
 
 private:
+    bool is_meditating(std::int64_t player, std::uint64_t connection) const;
+    Json refresh_replayed_growth(Json response, std::int64_t player, std::uint64_t connection);
+    using Clock = std::chrono::steady_clock;
+    struct OnlineTraining {
+        std::uint64_t connection;
+        Clock::time_point updated;
+        bool meditating;
+    };
     struct DatabaseCloser {
         void operator()(sqlite3* database) const noexcept;
     };
     std::unique_ptr<sqlite3, DatabaseCloser> database_;
+    std::map<std::int64_t, OnlineTraining> online_training_;
+    Clock::time_point next_training_cleanup_ = Clock::time_point::min();
 };
 
 }  // namespace zhongnan

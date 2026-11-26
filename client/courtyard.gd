@@ -3,8 +3,10 @@ extends Control
 signal nearby_changed(role: String)
 signal interacted(role: String)
 signal match_changed
+signal meditation_interrupted
 
 const Actor = preload("res://courtyard_actor.gd")
+const TrailArt = preload("res://trail_art.gd")
 const Sparring = preload("res://sparring.gd")
 const ART := "res://art/quanzhen-courtyard.png"
 const WORLD_SIZE := Vector2i(1000, 667)
@@ -12,6 +14,22 @@ const ENTRY := Vector2(350, 518)
 const TEACHER := Vector2(350, 383)
 const STUDENT := Vector2(745, 368)
 const DUEL_ENTRY := Vector2(641, 430)
+const SENIOR := Vector2(522, 334)
+const ROUTE_POINTS := {
+	"courtyard": {"gate_out": Vector2(500, 558)},
+	"trail": {"gate_in": Vector2(500, 207), "tomb_path": Vector2(173, 452), "market_path": Vector2(847, 422)},
+	"tomb": {"return_path": Vector2(296, 521)},
+	"market": {"return_path": Vector2(212, 511)}
+}
+const ROUTE_TITLES := {"gate_out": "出全真山门", "gate_in": "回全真教内院",
+	"tomb_path": "← 古墓山径", "market_path": "下山市街 →", "return_path": "返回山门外"}
+const STREET_WALKERS := [
+	[Vector2(175, 409), Vector2(602, 449), 0.10],
+	[Vector2(187, 501), Vector2(702, 493), 0.73],
+	[Vector2(366, 381), Vector2(783, 457), 0.45],
+	[Vector2(312, 538), Vector2(791, 537), 0.35],
+	[Vector2(484, 412), Vector2(877, 475), 0.95]
+]
 const RADIUS := 92.0
 const SPEED := 232.0
 
@@ -19,6 +37,10 @@ var duel := Sparring.new()
 var player: CharacterBody2D
 var instructor: CharacterBody2D
 var disciple: CharacterBody2D
+var senior: CharacterBody2D
+var visitor: CharacterBody2D
+var scene := "courtyard"
+var meditating := false
 var nearby := ""
 var action_pending := ""
 var action_flash := 0.0
@@ -32,6 +54,11 @@ const KEY_BINDINGS := {"walk_left": [KEY_A, KEY_LEFT], "walk_right": [KEY_D, KEY
 var canvas: TextureRect
 var actors: Node2D
 var floor_art: Sprite2D
+var trail_art: Sprite2D
+var scene_walls := {}
+var route_layers := {}
+var street_walkers: Array[CharacterBody2D] = []
+var street_time := 0.0
 var arena: Line2D
 var cue: Label
 
@@ -55,10 +82,29 @@ func _ready() -> void:
 	floor_art.centered = false
 	floor_art.scale = Vector2(WORLD_SIZE) / floor_art.texture.get_size()
 	world.add_child(floor_art)
+	trail_art = TrailArt.new()
+	world.add_child(trail_art)
+	trail_art.hide()
 	add_wall(world, Rect2(0, 0, 67, 667))
 	add_wall(world, Rect2(932, 0, 68, 667))
 	add_wall(world, Rect2(0, 0, 1000, 193))
-	add_wall(world, Rect2(342, 192, 324, 47))
+	scene_walls["courtyard"] = [add_wall(world, Rect2(342, 192, 324, 47))]
+	scene_walls["trail"] = [
+		add_terrain(world, [Vector2(67, 191), Vector2(403, 191), Vector2(397, 280),
+			Vector2(356, 302), Vector2(261, 380), Vector2(184, 387), Vector2(67, 419)]),
+		add_terrain(world, [Vector2(590, 193), Vector2(840, 193), Vector2(856, 305),
+			Vector2(826, 355), Vector2(763, 386), Vector2(668, 359), Vector2(593, 281)])
+	]
+	scene_walls["tomb"] = [
+		add_terrain(world, [Vector2(67, 192), Vector2(932, 192), Vector2(932, 418),
+			Vector2(750, 363), Vector2(651, 342), Vector2(625, 285), Vector2(377, 285),
+			Vector2(349, 353), Vector2(141, 389), Vector2(67, 423)])
+	]
+	scene_walls["market"] = [
+		add_terrain(world, [Vector2(67, 192), Vector2(932, 192), Vector2(932, 390),
+			Vector2(646, 343), Vector2(475, 303), Vector2(295, 297), Vector2(154, 329), Vector2(67, 344)])
+	]
+	set_scene_collision()
 	add_wall(world, Rect2(0, 586, 1000, 81))
 	arena = Line2D.new()
 	arena.width = 3
@@ -73,8 +119,25 @@ func _ready() -> void:
 	actors.y_sort_enabled = true
 	world.add_child(actors)
 	player = add_actor("player", ENTRY, "你")
-	instructor = add_actor("instructor", TEACHER, "全真教习")
-	disciple = add_actor("disciple", STUDENT, "陪练弟子")
+	instructor = add_actor("instructor", TEACHER, "师父 · 全真教习")
+	disciple = add_actor("disciple", STUDENT, "明远师兄 · 陪练")
+	senior = add_actor("senior", SENIOR, "清和师兄 · 教剑")
+	visitor = add_actor("visitor", Vector2(-100, -100), "")
+	visitor.hide()
+	for i in STREET_WALKERS.size():
+		var walker := add_actor("merchant" if i % 2 == 0 else "traveller", Vector2.ZERO, "")
+		walker.collision_layer = 0
+		walker.collision_mask = 0
+		walker.visual_scale = 0.78 + float(i % 3) * 0.07
+		walker.hide()
+		street_walkers.append(walker)
+	for area in ROUTE_POINTS:
+		var layer := Node2D.new()
+		world.add_child(layer)
+		for role in ROUTE_POINTS[area]:
+			add_marker(layer, ROUTE_POINTS[area][role], ROUTE_TITLES[role])
+		layer.visible = scene == area
+		route_layers[area] = layer
 	cue = Label.new()
 	cue.add_theme_font_size_override("font_size", 19)
 	cue.add_theme_color_override("font_color", Color("#fff2c8"))
@@ -123,6 +186,8 @@ func add_actor(role: String, at: Vector2, title: String) -> CharacterBody2D:
 	hitbox.shape = shape
 	body.add_child(hitbox)
 	actors.add_child(body)
+	if title.is_empty() and role in ["merchant", "traveller"]:
+		return body
 	var tag := Label.new()
 	tag.text = title
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -137,10 +202,31 @@ func add_actor(role: String, at: Vector2, title: String) -> CharacterBody2D:
 	background.content_margin_bottom = 2
 	tag.add_theme_stylebox_override("normal", background)
 	body.add_child(tag)
+	tag.name = "Title"
 	return body
 
 
-func add_wall(parent: Node2D, rect: Rect2) -> void:
+func add_marker(parent: Node2D, at: Vector2, title: String) -> Label:
+	var tag := Label.new()
+	tag.text = title
+	tag.position = at - Vector2(62, 12)
+	tag.size.x = 124
+	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tag.add_theme_font_override("font", get_theme_default_font())
+	tag.add_theme_font_size_override("font_size", 18)
+	tag.add_theme_color_override("font_color", Color("#f8df9c"))
+	var board := StyleBoxFlat.new()
+	board.bg_color = Color("#2c3027e8")
+	board.set_border_width_all(1)
+	board.border_color = Color("#ae935e")
+	board.content_margin_top = 4
+	board.content_margin_bottom = 4
+	tag.add_theme_stylebox_override("normal", board)
+	parent.add_child(tag)
+	return tag
+
+
+func add_wall(parent: Node2D, rect: Rect2) -> StaticBody2D:
 	var wall := StaticBody2D.new()
 	wall.position = rect.get_center()
 	var box := RectangleShape2D.new()
@@ -149,6 +235,88 @@ func add_wall(parent: Node2D, rect: Rect2) -> void:
 	collider.shape = box
 	wall.add_child(collider)
 	parent.add_child(wall)
+	return wall
+
+
+func add_terrain(parent: Node2D, points: Array) -> StaticBody2D:
+	var terrain := StaticBody2D.new()
+	var collider := CollisionPolygon2D.new()
+	collider.polygon = PackedVector2Array(points)
+	terrain.add_child(collider)
+	parent.add_child(terrain)
+	return terrain
+
+
+func set_scene_collision() -> void:
+	for area in scene_walls:
+		for wall in scene_walls[area]:
+			wall.set_deferred("collision_layer", 1 if area == scene else 0)
+
+
+func show_scene(destination: String) -> void:
+	if destination == scene:
+		return
+	var origin := scene
+	route_layers[origin].hide()
+	scene = destination
+	var home := scene == "courtyard"
+	duel.leave()
+	discard_duel_visuals()
+	floor_art.visible = home
+	trail_art.visible = not home
+	if not home:
+		trail_art.show_scene(scene)
+	set_scene_collision()
+	set_actor_location(instructor, TEACHER, home)
+	set_actor_location(disciple, STUDENT, home)
+	set_actor_location(senior, SENIOR, home)
+	set_actor_location(visitor, Vector2(585, 386) if scene == "tomb" else Vector2(737, 392),
+		scene in ["tomb", "market"])
+	visitor.get_node("Title").text = "古墓守门人" if scene == "tomb" else "茶铺掌柜"
+	for walker in street_walkers:
+		walker.visible = scene == "market"
+	route_layers[scene].show()
+	player.position = spawn_at(origin)
+	player.facing = Vector2.UP if scene != "trail" or origin != "courtyard" else Vector2.DOWN
+	player.velocity = Vector2.ZERO
+	player.reset_physics_interpolation()
+	update_nearby()
+	match_changed.emit()
+
+
+func spawn_at(origin: String) -> Vector2:
+	match scene:
+		"courtyard":
+			return Vector2(500, 514)
+		"trail":
+			match origin:
+				"tomb": return Vector2(291, 456)
+				"market": return Vector2(757, 456)
+				_: return Vector2(500, 286)
+		"market":
+			return Vector2(261, 530)
+		_:
+			return Vector2(446, 511)
+
+
+func update_street(delta: float) -> void:
+	street_time += delta
+	for i in street_walkers.size():
+		var lane: Array = STREET_WALKERS[i]
+		var walker := street_walkers[i]
+		var progress := float(lane[2]) + street_time / (18.0 + i)
+		var stride := pingpong(progress, 1.0)
+		var from: Vector2 = lane[0]
+		var to: Vector2 = lane[1]
+		walker.position = from.lerp(to, stride)
+		walker.facing = from.direction_to(to) * (1.0 if fposmod(progress, 2.0) < 1.0 else -1.0)
+		walker.moving = true
+
+
+func set_actor_location(actor: CharacterBody2D, at: Vector2, present: bool) -> void:
+	actor.visible = present
+	actor.position = at if present else Vector2(-100, -100)
+	actor.reset_physics_interpolation()
 
 
 func _input(event: InputEvent) -> void:
@@ -174,13 +342,22 @@ func _input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	if player == null:
 		return
+	if scene == "market":
+		update_street(delta)
 	var direction := Vector2.ZERO
 	if not input_blocked:
 		direction = Input.get_vector("walk_left", "walk_right", "walk_up", "walk_down")
+	if not direction.is_zero_approx() and duel.state in ["won", "lost"]:
+		leave_duel()
+	if meditating:
+		if not direction.is_zero_approx():
+			meditation_interrupted.emit()
+		direction = Vector2.ZERO
 	if duel.state == "active":
 		step_duel(delta, direction)
 	else:
 		move_actor(player, direction * SPEED)
+		player.action = "meditate" if meditating else "idle"
 	update_nearby()
 
 
@@ -195,12 +372,21 @@ func move_actor(body: CharacterBody2D, speed: Vector2) -> void:
 func update_nearby() -> void:
 	var role := ""
 	if duel.state != "active":
-		if player.position.distance_to(instructor.position) <= RADIUS:
-			role = "instructor"
-		elif player.position.distance_to(disciple.position) <= RADIUS:
-			role = "disciple"
+		var spots: Dictionary = ROUTE_POINTS[scene].duplicate()
+		if scene == "courtyard":
+			spots.merge({"instructor": instructor.position, "disciple": disciple.position, "senior": senior.position})
+		elif visitor.visible:
+			spots["visitor"] = visitor.position
+		var distance := RADIUS
+		for at in spots:
+			var gap: float = player.position.distance_to(spots[at])
+			if gap <= distance:
+				distance = gap
+				role = at
 	instructor.highlighted = role == "instructor"
 	disciple.highlighted = role == "disciple"
+	senior.highlighted = role == "senior"
+	visitor.highlighted = role == "visitor"
 	if nearby != role:
 		nearby = role
 		nearby_changed.emit(role)
