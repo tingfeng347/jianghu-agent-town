@@ -50,6 +50,8 @@ def decide(turn):
     if any(term in turn.message for term in ("进度", "练得")):
         return {"tool": messages.GET_TRAINING_STATUS}
     if turn.npc == "keeper":
+        if turn.quest_state == "tomb_verified":
+            return {"reply": "试帖已经验过。石门今日闭着，可在这里歇歇。"}
         return {"reply": "这是活死人墓的墓口。请先出示你的试帖。"}
     return {"reply": "欢迎来到终南山练武坪。请随我练习。"}
 

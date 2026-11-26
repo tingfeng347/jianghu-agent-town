@@ -11,6 +11,7 @@
 #include <sys/random.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <stdexcept>
@@ -25,6 +26,14 @@ constexpr int qualified = 2;
 constexpr int permit_issued = 3;
 constexpr int tomb_verified = 4;
 constexpr int memory_limit = 4;
+constexpr int inner_required = 30;
+constexpr int outer_required = 20;
+constexpr int milli_per_point = 1000;
+constexpr int inner_cap = 100 * milli_per_point;
+constexpr int outer_cap = 100;
+constexpr int elixir_bonus = 12 * milli_per_point;
+// Leave time for a slow chat turn on the client's single serialized connection.
+constexpr auto training_lease = std::chrono::seconds(25);
 constexpr std::array<const char*, 5> stages{
     "untrained", "taught", "qualified", "permit_issued", "tomb_verified"
 };
@@ -151,6 +160,47 @@ struct Player {
     std::string permit;
 };
 
+struct Growth {
+    int inner_milli;
+    int outer;
+    int elixirs;
+    std::string scene;
+
+    bool can_travel(const Player& player) const {
+        return player.stage >= permit_issued && inner_milli >= inner_required * milli_per_point &&
+               outer >= outer_required;
+    }
+
+    Json snapshot(const Player& player, bool meditating) const {
+        const int inner = inner_milli / milli_per_point;
+        return {{"inner", inner}, {"outer", outer}, {"power", inner + outer}, {"elixirs", elixirs},
+                {"meditating", meditating}, {"can_travel", can_travel(player)}, {"scene", scene},
+                {"inner_required", inner_required}, {"outer_required", outer_required}};
+    }
+};
+
+Growth load_growth(sqlite3* database, std::int64_t id, const Player& player) {
+    Statement query(database,
+        "SELECT inner_milli, outer_skill, elixirs, scene FROM quest_growth WHERE player = ?");
+    query.bind(1, id);
+    if (!query.row()) return {0, player.stage >= qualified ? 10 : 0, 1, "courtyard"};
+    return {static_cast<int>(query.integer(0)), static_cast<int>(query.integer(1)),
+            static_cast<int>(query.integer(2)), query.text(3)};
+}
+
+void save_growth(sqlite3* database, std::int64_t id, const Growth& growth) {
+    Statement update(database,
+        "INSERT INTO quest_growth(player, inner_milli, outer_skill, elixirs, scene) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(player) DO UPDATE SET inner_milli = excluded.inner_milli, "
+        "outer_skill = excluded.outer_skill, elixirs = excluded.elixirs, scene = excluded.scene");
+    update.bind(1, id);
+    update.bind(2, growth.inner_milli);
+    update.bind(3, growth.outer);
+    update.bind(4, growth.elixirs);
+    update.bind(5, growth.scene);
+    update.write();
+}
+
 std::optional<Player> load_player(sqlite3* database, std::int64_t player) {
     Statement query(database, "SELECT stage, permit FROM quest_players WHERE id = ?");
     query.bind(1, player);
@@ -271,9 +321,40 @@ Json apply_action(sqlite3* database, std::int64_t id, Player& player,
 const char* training_reply(const Player& player) {
     constexpr std::array<const char*, 5> replies{
         "请先到练武坪受教。", "已受教，请依次按左、右、确认。",
-        "试练已合格，可向教习请取试帖。", "试帖已发，可到墓口查验。", "墓口已经查验通过。"
+        "试练已合格，可向教习请取试帖。", "试帖已发，功力达标后可从山门外往古墓。", "墓口已经查验通过。"
     };
     return replies.at(player.stage);
+}
+
+void migrate_growth(sqlite3* database) {
+    {
+        Statement version(database, "PRAGMA user_version");
+        if (!version.row()) sqlite_failure(database);
+        if (version.integer(0) >= 1) return;
+    }
+    bool has_growth;
+    {
+        Statement existing(database,
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quest_growth'");
+        has_growth = existing.row();
+    }
+    // SQLite cannot change a CHECK constraint with ALTER COLUMN.
+    execute(database,
+        "CREATE TABLE quest_growth_next ("
+        "player INTEGER PRIMARY KEY REFERENCES quest_players(id),"
+        "inner_milli INTEGER NOT NULL CHECK(inner_milli BETWEEN 0 AND 100000),"
+        "outer_skill INTEGER NOT NULL CHECK(outer_skill BETWEEN 0 AND 100),"
+        "elixirs INTEGER NOT NULL CHECK(elixirs BETWEEN 0 AND 1),"
+        "scene TEXT NOT NULL CHECK(scene IN ('courtyard', 'trail', 'tomb', 'market')));");
+    if (has_growth) {
+        execute(database, "INSERT INTO quest_growth_next SELECT player, inner_milli, outer_skill, elixirs, scene "
+                          "FROM quest_growth; DROP TABLE quest_growth;");
+    }
+    execute(database, "ALTER TABLE quest_growth_next RENAME TO quest_growth; PRAGMA user_version = 1;");
+}
+
+bool adjacent(const std::string& from, const std::string& to) {
+    return from == to || from == "trail" || to == "trail";
 }
 
 }  // namespace
@@ -304,6 +385,7 @@ Quest::Quest(const char* path) {
         "UNIQUE(player, request_id),"
         "FOREIGN KEY(player, request_id) REFERENCES quest_requests(player, request_id));"
         "CREATE INDEX IF NOT EXISTS quest_memory_scope ON quest_memory(player, npc, seq);");
+    migrate_growth(handle);
     schema.commit();
 }
 
@@ -382,7 +464,23 @@ std::optional<Json> Quest::replay(std::int64_t player, const std::string& id, co
     return Json::parse(query.text(2));
 }
 
-Json Quest::perform(std::int64_t id, const std::string& request, const std::string& op,
+bool Quest::is_meditating(std::int64_t player, std::uint64_t connection) const {
+    const auto online = online_training_.find(player);
+    return online != online_training_.end() && online->second.connection == connection &&
+           online->second.meditating && Clock::now() - online->second.updated <= training_lease;
+}
+
+Json Quest::refresh_replayed_growth(Json response, std::int64_t id, std::uint64_t connection) {
+    if (response.contains("growth")) {
+        // A retry acknowledges the recorded action and reports the current player state.
+        const auto player = load_player(database_.get(), id);
+        if (!player) return error("invalid_session");
+        response["growth"] = load_growth(database_.get(), id, *player).snapshot(*player, is_meditating(id, connection));
+    }
+    return response;
+}
+
+Json Quest::perform(std::int64_t id, std::uint64_t connection, const std::string& request, const std::string& op,
                     const Json& input, RequestControl* control) {
     if (!input.is_object() || (op == "learn" && !input.empty()) ||
         (op == "practice" && (input.size() != 1 || !input.contains("moves"))) ||
@@ -406,15 +504,109 @@ Json Quest::perform(std::int64_t id, const std::string& request, const std::stri
     }
 
     Transaction transaction(database_.get());
-    if (const auto prior = replay(id, request, op, input)) return *prior;
+    if (auto prior = replay(id, request, op, input)) {
+        return refresh_replayed_growth(std::move(*prior), id, connection);
+    }
 
     auto player = load_player(database_.get(), id);
     if (!player) return error("invalid_session");
     if (!admit(control)) return error("request_timeout");
 
-    auto response = apply_action(database_.get(), id, *player, op, input);
+    Json response;
+    if (op == "practice") {
+        auto growth = load_growth(database_.get(), id, *player);
+        response = growth.scene == "courtyard" ? apply_action(database_.get(), id, *player, op, input)
+                                                : error("courtyard_required");
+        if (response.value("ok", false)) {
+            growth.outer = std::min(outer_cap, growth.outer + 10);
+            save_growth(database_.get(), id, growth);
+            response["growth"] = growth.snapshot(*player, is_meditating(id, connection));
+        }
+    } else {
+        response = apply_action(database_.get(), id, *player, op, input);
+    }
     save_request(database_.get(), id, request, op, input, response);
     transaction.commit();
+    return response;
+}
+
+Json Quest::cultivate(std::int64_t id, std::uint64_t connection, const std::string& request,
+                      const std::string& op, const Json& input, RequestControl* control) {
+    const bool has_arg = op == "meditate" || op == "travel";
+    if (input.size() != static_cast<std::size_t>(has_arg) ||
+        (op == "meditate" && (!input.contains("enabled") || !input["enabled"].is_boolean()))) {
+        return error("invalid_request");
+    }
+    const auto destination = op == "travel" ? string_field(input, "destination") : std::string{};
+    if (op == "travel" && destination != "courtyard" && destination != "trail" &&
+        destination != "tomb" && destination != "market") {
+        return error("unknown_destination");
+    }
+
+    Transaction transaction(database_.get());
+    if (op != "growth") {
+        if (auto prior = replay(id, request, op, input)) {
+            return refresh_replayed_growth(std::move(*prior), id, connection);
+        }
+    }
+    const auto player = load_player(database_.get(), id);
+    if (!player) return error("invalid_session");
+    if (!admit(control)) return error("request_timeout");
+    auto growth = load_growth(database_.get(), id, *player);
+
+    const auto now = Clock::now();
+    if (now >= next_training_cleanup_) {
+        for (auto it = online_training_.begin(); it != online_training_.end();) {
+            if (now - it->second.updated > training_lease) it = online_training_.erase(it);
+            else ++it;
+        }
+        next_training_cleanup_ = now + training_lease;
+    }
+    const auto old = online_training_.find(id);
+    const bool active = old != online_training_.end() && now - old->second.updated <= training_lease;
+    const bool superseded = active && old->second.connection > connection;
+    if (superseded && (op == "meditate" || op == "travel")) return error("training_in_other_window");
+    const bool continuous = active && old->second.connection == connection;
+    bool sitting = continuous && old->second.meditating;
+    const int previous_inner = growth.inner_milli;
+    if (continuous) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - old->second.updated);
+        growth.inner_milli = std::min(inner_cap, previous_inner + static_cast<int>(elapsed.count()) *
+                                                   (sitting ? 3 : 1));
+    }
+
+    Json response;
+    if (op == "meditate") {
+        const bool enabled = input["enabled"].get<bool>();
+        if (enabled && growth.scene != "courtyard") response = error("courtyard_required");
+        else sitting = enabled;
+    } else if (op == "elixir") {
+        if (growth.elixirs == 0) response = error("no_elixir");
+        else if (growth.inner_milli == inner_cap) response = error("inner_full");
+        else {
+            --growth.elixirs;
+            growth.inner_milli = std::min(inner_cap, growth.inner_milli + elixir_bonus);
+        }
+    } else if (op == "travel") {
+        if (growth.scene == "courtyard" && destination != "courtyard" && !growth.can_travel(*player)) {
+            response = error("travel_locked");
+        } else if (!adjacent(growth.scene, destination)) {
+            response = error("use_mountain_trail");
+        } else {
+            growth.scene = destination;
+            sitting = false;
+        }
+    }
+    if (response.is_null()) {
+        response = state_reply(*player, true);
+        response["growth"] = growth.snapshot(*player, sitting);
+    }
+    if (growth.inner_milli != previous_inner || (response.value("ok", false) && (op == "elixir" || op == "travel"))) {
+        save_growth(database_.get(), id, growth);
+    }
+    if (op != "growth") save_request(database_.get(), id, request, op, input, response);
+    transaction.commit();
+    if (!superseded) online_training_.insert_or_assign(id, OnlineTraining{connection, now, sitting});
     return response;
 }
 

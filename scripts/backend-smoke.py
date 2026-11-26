@@ -166,6 +166,77 @@ def check_quest(port):
         return token, permit, verified
 
 
+def check_training(port):
+    with connect(port) as player:
+        token = authenticate(player)
+        def growth(request_id, op="growth", **fields):
+            return call(player, request_id, op, **fields)["growth"]
+
+        initial = growth("initial")
+        assert initial["scene"] == "courtyard" and initial["elixirs"] == 1
+        assert initial["inner"] == initial["outer"] == initial["power"] == 0
+        assert call(player, "closed", "travel", ok=False, destination="trail")["error"] == "travel_locked"
+        learn_and_practice(player)
+        assert growth("after-quest")["outer"] == 10
+        order = ["left", "right", "confirm"]
+        assert growth("second-form", "practice", moves=order)["outer"] == 20
+        assert growth("second-form", "practice", moves=order)["outer"] == 20
+        permit = expect_token(ask_permit(player, "training-permit"), "permit")
+        assert growth("sit", "meditate", enabled=True)["meditating"]
+        time.sleep(2.1)
+        cultivated = growth("while-sitting")
+        assert cultivated["inner"] >= 6 and cultivated["power"] == cultivated["inner"] + 20
+        used = growth("medicine", "elixir")
+        assert used["inner"] >= cultivated["inner"] + 12 and used["elixirs"] == 0
+        assert growth("medicine", "elixir") == used
+        assert call(player, "medicine-again", "elixir", ok=False)["error"] == "no_elixir"
+    time.sleep(2.1)
+    with connect(port) as player:
+        authenticate(player, token)
+        replayed_sit = growth("sit", "meditate", enabled=True)
+        assert replayed_sit["inner"] == used["inner"] and not replayed_sit["meditating"]
+        restored = growth("reconnected")
+        assert restored["inner"] == used["inner"] and not restored["meditating"]
+        time.sleep(1.1)
+        assert growth("walking")["inner"] >= restored["inner"] + 1
+        # Complete the requirement using actual service-side online time.
+        growth("sit-again", "meditate", enabled=True)
+        time.sleep(4.1)
+        assert growth("ready")["can_travel"]
+        for destination in ("tomb", "market"):
+            assert call(player, "skip-trail-" + destination, "travel", ok=False,
+                        destination=destination)["error"] == "use_mountain_trail"
+        assert growth("leave-gate", "travel", destination="trail")["scene"] == "trail"
+        for destination in ("tomb", "market"):
+            assert growth("enter-" + destination, "travel", destination=destination)["scene"] == destination
+            assert call(player, "remote-form-" + destination, "practice", ok=False,
+                        moves=order)["error"] == "courtyard_required"
+            if destination == "tomb":
+                call(player, "tomb-verify", "verify", permit=permit)
+                reply = call(player, "keeper-hello", "chat", npc="keeper", message="你好")
+                assert "已经验过" in reply["reply"]
+            assert call(player, "skip-return-" + destination, "travel", ok=False,
+                        destination="courtyard")["error"] == "use_mountain_trail"
+            other_branch = "market" if destination == "tomb" else "tomb"
+            assert call(player, "skip-branch-" + destination, "travel", ok=False,
+                        destination=other_branch)["error"] == "use_mountain_trail"
+            assert growth("return-" + destination, "travel", destination="trail")["scene"] == "trail"
+        assert growth("enter-gate", "travel", destination="courtyard")["scene"] == "courtyard"
+        # A delayed retry acknowledges the original action without reviving its old scene or stats.
+        assert growth("enter-tomb", "travel", destination="tomb")["scene"] == "courtyard"
+        assert growth("medicine", "elixir")["inner"] >= 30
+        assert growth("second-form", "practice", moves=order)["inner"] >= 30
+        with connect(port) as recent:
+            authenticate(recent, token)
+            current = call(recent, "recent-start", "growth")["growth"]
+            time.sleep(1.1)
+            assert growth("older-heartbeat")["inner"] == current["inner"]
+            error = call(player, "older-sit", "meditate", ok=False, enabled=True)
+            assert error["error"] == "training_in_other_window"
+            assert call(recent, "recent-heartbeat", "growth")["growth"]["inner"] >= current["inner"] + 1
+    return token
+
+
 def check_memory_and_competing_permits(port):
     with connect(port) as player, connect(port) as other, connect(port) as same_player:
         token = authenticate(player)
@@ -389,16 +460,22 @@ def main():
                 check_frame_limit(port)
                 check_framing(port)
                 token, permit, verified = check_quest(port)
+                training_token = check_training(port)
                 check_memory_and_competing_permits(port)
                 check_shutdown(game)
             with start_game(options.server, agent_port, database) as (game, port):
                 check_restart(port, token, permit, verified)
+                with connect(port) as player:
+                    authenticate(player, training_token)
+                    growth = call(player, "restart-growth", "growth")["growth"]
+                    assert growth["can_travel"] and growth["scene"] == "courtyard"
+                    assert growth["outer"] == 20 and growth["elixirs"] == 0
                 check_shutdown(game)
         check_slow_agent(options.server, options.agent_python, Path(temporary) / "slow.sqlite3")
         check_disconnect(options.server, options.agent_python, Path(temporary) / "disconnect.sqlite3")
         check_shutdown_drains(options.server, options.agent_python, Path(temporary) / "drain.sqlite3")
         check_model_mode(options.server, options.agent_python, Path(temporary) / "model-fixture.sqlite3")
-    print("PASS: framing, quest lifecycle, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and graceful shutdown")
+    print("PASS: framing, quest lifecycle, cultivation, travel, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and graceful shutdown")
 
 
 if __name__ == "__main__":

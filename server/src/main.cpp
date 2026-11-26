@@ -272,10 +272,28 @@ private:
         }
         if (request->op == "chat") return start_chat(request);
         if (request->op == "status" && request->input.empty()) {
-            database(request, [this, request] { return reply(quest_.state(*request->player)); });
+            if (trace_status_) {
+                const auto queued = Clock::now();
+                database(request, [this, request, queued] {
+                    const auto started = Clock::now();
+                    auto result = quest_.state(*request->player);
+                    using Micros = std::chrono::duration<double, std::micro>;
+                    result["timing_us"] = {{"db_queue", Micros(started - queued).count()},
+                                           {"db_work", Micros(Clock::now() - started).count()}};
+                    return reply(std::move(result));
+                });
+            } else {
+                database(request, [this, request] { return reply(quest_.state(*request->player)); });
+            }
+        } else if (request->op == "growth" || request->op == "meditate" ||
+                   request->op == "elixir" || request->op == "travel") {
+            database(request, [this, request] {
+                return reply(quest_.cultivate(*request->player, request->connection, request->id,
+                                              request->op, request->input, request->control.get()));
+            });
         } else if (request->op == "learn" || request->op == "practice" || request->op == "verify") {
             database(request, [this, request] {
-                return reply(quest_.perform(*request->player, request->id, request->op,
+                return reply(quest_.perform(*request->player, request->connection, request->id, request->op,
                                             request->input, request->control.get()));
             });
         } else {
@@ -286,6 +304,7 @@ private:
     Quest quest_;
     AgentClient agent_;
     const std::chrono::milliseconds rpc_budget_;
+    const bool trace_status_ = std::getenv("ZHONGNAN_TRACE_STATUS") != nullptr;
     std::set<ChatKey> active_chats_;
     Reactor reactor_;
     WorkQueue db_{64, 1};

@@ -18,6 +18,8 @@ var phase_time := 0.0
 var player_cooldown := 0.0
 var guard_time := 0.0
 var dodge_time := 0.0
+var strike_bonus := 0
+var breath_bonus := 0.0
 
 
 func start() -> void:
@@ -80,7 +82,7 @@ func tick_player(delta: float) -> void:
 	guard_time = maxf(0.0, guard_time - delta)
 	dodge_time = maxf(0.0, dodge_time - delta)
 	if guard_time <= 0 and dodge_time <= 0:
-		stamina = minf(MAX_STAMINA, stamina + delta * 23.0)
+		stamina = minf(MAX_STAMINA, stamina + delta * (23.0 + breath_bonus))
 
 
 func issue_action(action: String, distance: float) -> String:
@@ -93,7 +95,7 @@ func issue_action(action: String, distance: float) -> String:
 			if distance > PLAYER_REACH:
 				return "miss"
 			var damage := 30.0 if opponent_phase == "recover" else 22.0
-			opponent_hp = maxf(0.0, opponent_hp - damage)
+			opponent_hp = maxf(0.0, opponent_hp - damage - strike_bonus)
 			return "hit"
 		"guard":
 			if not spend(12.0, 0.40):
