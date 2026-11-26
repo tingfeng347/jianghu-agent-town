@@ -1,14 +1,29 @@
-# 终南山 · 全真教内院
+# 终南山 · 全真学艺
 
-以全真教内院为场景的 2D 武侠原型。Godot 负责探索与切磋，C++ 服务端管理任务进度和档案，Python Agent 负责 NPC 台词与工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
+从全真教内院起步的 2D 武侠原型。玩家跟师父和师兄学全真剑法，达标后走出山门，沿驿道前往活死人墓入口或山下市街。Godot 负责行走与切磋，C++ 服务端维护成长、出山和档案，Python Agent 负责师父和守门人的对话及工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
 
-[本地运行](#本地运行) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [验收与复现](#验收与复现)
+[本地运行](#本地运行) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [验收与复现](#验收与复现)
 
-![全真教内院，蓝衣玩家、教习和陪练弟子](docs/frontend-review/courtyard-1440.png)
+![全真教内院，师父、两位师兄和南侧山门](docs/frontend-review/play-training.png)
 
 ## 试玩流程
 
-用 WASD 或方向键在内院走动，靠近教习按 **E** 受教。在手札中按左、右、确认的顺序提交三式，合格后向教习请帖。持帖后到右侧练武坪与陪练弟子切磋，用 **J** 出招、**K** 格挡、**空格**闪避、**Esc** 退出。切磋有气力和体力反馈，结束后可重试。教学与试帖进度可以在重启后恢复，切磋胜负保留在当次运行。[试玩步骤与切磋截图](docs/quanzhen-play.md)
+| 玩法 | 操作 |
+|---|---|
+| 拜师与练剑 | 用 **WASD** 或 **方向键**行走，走近师父按 **E** 拜师。靠近师父或清和师兄，在手札中按「左、右、确认式」并提交，每次成功增加 10 外功。初试合格后向师父按 **E** 请帖。 |
+| 内力与灵药 | 在线每秒约增加 1 内力，手札中点「打坐」后加速至三倍，移动可以起身，退出后暂停增长。初始有一枚培元丹，可补 12 点内力。 |
+| 切磋 | 持帖后到内院右侧找明远师兄按 **E** 入场。用 **J** 出招、**K** 格挡、**空格**闪避、**Esc** 退出。 |
+| 出山与返回 | 持试帖且达到内力 30、外功 20，到内院南侧山门按 **E**。下石阶后左往古墓、右往市街，走近路标按 **E**。古墓可验帖，市街可与茶铺掌柜交谈，两处可经驿道返回内院。 |
+
+| 院内切磋 | 山门外驿道 |
+|---|---|
+| ![明远师兄切磋，体力、气力和按键提示](docs/frontend-review/play-sparring.png) | ![走下全真山门石阶后选择前往古墓或市街](docs/frontend-review/play-trail.png) |
+
+| 活死人墓入口 | 山下市街 |
+|---|---|
+| ![崖下石门和可以验帖的守门人](docs/frontend-review/play-tomb.png) | ![有临街铺面和行人的北宋风格市街](docs/frontend-review/play-market.png) |
+
+[完整试玩步骤与场景资料](docs/quanzhen-play.md)
 
 ## 服务端实现
 
@@ -26,8 +41,8 @@ Godot ── TCP 长度帧 ── C++ Reactor
 
 | 场景 | 已记录结果 |
 |---|---|
-| WSL2 状态查询 | 跨平台改动前的 Release 构建，48 条长连接，三轮 **9,600/9,600** 成功，**400 QPS**，P95 **2.98–3.26 ms**，P99 **3.41–4.22 ms**。统计含客户端排队。 |
-| 状态查询与慢 Agent 并行 | 在同负载叠加每秒一次耗时 350 ms 的 Mock 对话，状态查询仍为 **400 QPS**，P99 **15.43–17.08 ms**。 |
+| WSL2 状态查询 | 2026-11-26 全真学艺养成阶段的 Release 构建，48 条长连接，三轮 **9,600/9,600** 成功，**400 QPS**，P95 **3.22–3.30 ms**，P99 **3.74–3.78 ms**。统计含客户端排队。 |
+| 状态查询与慢 Agent 并行 | 同负载叠加每秒一次 350 ms Mock 对话，状态查询 **400 QPS**，P95 **3.61–4.07 ms**，P99 **15.33–16.86 ms**。分段计时将混合负载尾延迟定位到共享数据库工作线程的排队段。 |
 | 本机模型评测 | Qwen2.5 1.5B 在 Windows CPU 上 **58/60** 次输出格式有效，合法输出 P95 **1.78 秒**。查进度工具选择 **0/12**，发帖工具选择 **0/3**，试玩默认使用 Mock。 |
 
 [方法、测试范围、原始记录和复现命令](benchmarks/README.md)
@@ -158,19 +173,20 @@ New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
 
 ## 验收与复现
 
-CTest 覆盖任务、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
+CTest 覆盖任务、养成、双窗口连接、场景往返、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
 
 要验证 Godot 任务与存档恢复，将 C++ 服务的数据库参数换为一份空的 `build/quest-smoke.sqlite3`。Windows 请在已设置用户数据和临时目录的客户端终端运行以下命令，便携版可以用可执行文件的路径代替 `godot`。在同一份测试库和测试档案上，先跑任务测试，再重启 Agent 和 C++ 服务后跑恢复测试。每轮验收从空测试库开始。
 
 ```text
 godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
 godot --headless --path client -- --resume-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
+godot --headless --path client -- --training-smoke=17860
 ```
 
-[交付验收记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
+[全真学艺实现计划与接口](docs/quanzhen-training-plan.md) · [历史交付验收记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
 
 ## 致谢与素材
 
 - 感谢 [Datawhale 社区、Hello-Agents 作者及贡献者](https://github.com/datawhalechina/hello-agents)。项目的虚拟小镇与 NPC Agent 思路来自[第 15 章《构建赛博小镇》](https://github.com/datawhalechina/hello-agents/blob/main/docs/chapter15/Chapter15-Building-Cyber-Town.md)。原案例的代码和素材可在其[案例目录](https://github.com/datawhalechina/hello-agents/tree/main/code/chapter15/Helloagents-AI-Town)查看。
 - 感谢 [markparticle 与 WebServer 贡献者](https://github.com/markparticle/WebServer)。本项目参考了其 epoll、缓冲区、线程和定时器的设计思路。参考仓库遵循其自身的 Apache-2.0 许可。
-- 当前院落背景为本项目生成插画，角色由本项目绘制。致谢来源以链接保留，参考仓库的本地副本和素材保存在 Git 忽略目录。
+- 院落、门外驿道、古墓入口和市街背景为本项目生成插画，角色由本项目绘制。参考仓库的本地副本和素材保存在 Git 忽略目录。
