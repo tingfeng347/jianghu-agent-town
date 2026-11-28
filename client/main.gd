@@ -78,6 +78,7 @@ var role_nearby := ""
 var rows: Array[Label] = []
 var action: Button
 var sync_button: Button
+var training_status_button: Button
 var practice_box: HBoxContainer
 var move_text: Label
 var submit_moves: Button
@@ -293,7 +294,15 @@ func make_journal(parent: Control) -> void:
 	var layout := column(scroll, 8)
 	layout.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	layout.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	layout.add_child(label("行旅手札", 25, Palette.INK, true))
+	var heading := HBoxContainer.new()
+	layout.add_child(heading)
+	var title := label("行旅手札", 25, Palette.INK, true)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	heading.add_child(title)
+	training_status_button = button("查看修习", request_training_status)
+	training_status_button.name = "TrainingStatusButton"
+	heading.add_child(training_status_button)
 	location_text = label("", 15, Palette.MUTED)
 	location_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layout.add_child(location_text)
@@ -534,7 +543,9 @@ func refresh() -> void:
 			shown.append(names[move])
 		move_text.text = "全真剑法  左 → 右 → 确认\n已选：" + ("请选择三式" if shown.is_empty() else " → ".join(shown))
 	duel_panel.visible = fighting or ended
-	var can_chat := can_send_dialogue() and not fighting
+	var can_chat := can_send_dialogue()
+	training_status_button.visible = home and role_nearby == "instructor" and not fighting
+	training_status_button.disabled = not can_chat
 	input.get_parent().visible = home or yard.scene == "tomb"
 	input.editable = can_chat
 	input.placeholder_text = "与%s交谈…" % NPC_NAMES[place] if can_chat else "走近师父或古墓守门人即可交谈"
@@ -721,7 +732,7 @@ func primary_action() -> void:
 	elif role_nearby == "instructor" and stage == 0:
 		begin_request("learn", {})
 	elif role_nearby == "instructor" and stage == 2:
-		queue_chat("请给我试帖。")
+		queue_chat("请给我试帖。", "request_trial_token")
 	elif role_nearby == "disciple" and stage >= 3:
 		start_sparring()
 
@@ -742,7 +753,14 @@ func submit_practice() -> void:
 
 func can_send_dialogue() -> bool:
 	return (connected and not busy and pending.is_empty() and not yard.meditating
+		and yard.duel.state != "active"
 		and (role_nearby == "instructor" or (role_nearby == "visitor" and yard.scene == "tomb")))
+
+
+func request_training_status() -> void:
+	if yard.scene == "courtyard" and role_nearby == "instructor" and can_send_dialogue():
+		input.release_focus()
+		queue_chat("请查看我的修习。", "get_training_status")
 
 
 func send_dialogue() -> void:
@@ -757,9 +775,12 @@ func send_dialogue() -> void:
 	queue_chat(text)
 
 
-func queue_chat(text: String) -> void:
+func queue_chat(text: String, intent := "") -> void:
+	var fields := {"npc": place, "message": text}
+	if not intent.is_empty():
+		fields["intent"] = intent
 	append_dialogue(place, "你", text, true)
-	begin_request("chat", {"npc": place, "message": text})
+	begin_request("chat", fields)
 
 
 func begin_request(op: String, fields: Dictionary) -> void:
@@ -827,9 +848,15 @@ func on_success(request: Dictionary, answer: Dictionary) -> void:
 			append_dialogue("keeper", NPC_NAMES["keeper"], "试帖无误。石门今日闭着，可在此稍作歇息。", false)
 		"chat":
 			var npc: String = request["fields"]["npc"]
-			append_dialogue(npc, NPC_NAMES[npc], answer.get("reply", ""), false, answer.get("degraded", false))
 			var tool: Dictionary = answer.get("tool_result", {})
-			if not tool.is_empty() and not tool.get("ok", false):
+			var guidance: String = tool.get("guidance", "")
+			var reply_text: String = answer.get("reply", "")
+			if not guidance.is_empty() and not reply_text.contains(guidance):
+				reply_text += "\n" + guidance
+			append_dialogue(npc, NPC_NAMES[npc], reply_text, false, answer.get("degraded", false))
+			if not guidance.is_empty():
+				announce(guidance)
+			elif not tool.is_empty() and not tool.get("ok", false):
 				announce(error_text(tool))
 			elif npc == "instructor" and answer.has("permit"):
 				announce("已取得试帖，去右侧找陪练弟子。")
@@ -866,6 +893,33 @@ func run_quest_smoke() -> void:
 	if stage != 1:
 		fail_test("受教")
 		return
+	var status_button := find_child("TrainingStatusButton", true, false) as Button
+	if status_button == null or not status_button.is_visible_in_tree() or status_button.disabled:
+		fail_test("在教习旁可以查看修习")
+		return
+	status_button.pressed.emit()
+	await wait_for_request()
+	var instructor_history: Array = conversations.get("instructor", [])
+	if stage != 1 or not feedback_text.text.contains("试练") or instructor_history.is_empty() \
+			or not str(instructor_history.back()["text"]).contains(feedback_text.text):
+		fail_test("查看修习同时更新手札与对话")
+		return
+	input.text = "请给我试帖。"
+	input.text_submitted.emit(input.text)
+	await wait_for_request()
+	instructor_history = conversations.get("instructor", [])
+	if stage != 1 or not permit.is_empty() or not feedback_text.text.contains("试练") \
+			or instructor_history.is_empty() or not str(instructor_history.back()["text"]).contains(feedback_text.text):
+		fail_test("未合格请帖的对话和手札使用同一拒绝理由")
+		return
+	input.text = "师父，这里是什么地方？"
+	input.text_submitted.emit(input.text)
+	await wait_for_request()
+	instructor_history = conversations.get("instructor", [])
+	if instructor_history.size() < 2 or instructor_history[-2]["text"] != "师父，这里是什么地方？" \
+			or instructor_history.back()["player"] or str(instructor_history.back()["text"]).is_empty():
+		fail_test("自由对话仍可发送")
+		return
 	for i in [1, 0, 2]:
 		practice_box.get_child(i).pressed.emit()
 	submit_moves.pressed.emit()
@@ -884,7 +938,7 @@ func run_quest_smoke() -> void:
 	input.text = "请问现在练得怎样？"
 	input.text_submitted.emit(input.text)
 	await wait_for_request()
-	var instructor_history: Array = conversations.get("instructor", [])
+	instructor_history = conversations.get("instructor", [])
 	if instructor_history.is_empty() or not str(instructor_history.back()["text"]).contains("进度"):
 		fail_test("NPC 对话和进度工具")
 		return
@@ -892,6 +946,11 @@ func run_quest_smoke() -> void:
 	await wait_for_request()
 	if stage != 3 or permit.is_empty():
 		fail_test("请帖")
+		return
+	instructor_history = conversations.get("instructor", [])
+	if not feedback_text.text.contains("出山") or instructor_history.is_empty() \
+			or not str(instructor_history.back()["text"]).contains(feedback_text.text):
+		fail_test("请帖成功后显示出山指引")
 		return
 	await walk_for("walk_right", 94)
 	await walk_for("walk_up", 9)
@@ -942,7 +1001,7 @@ func run_quest_smoke() -> void:
 	if profile_path != "user://guest.token" and not write_profile():
 		fail_test("保存测试档案")
 		return
-	print("PASS: Godot 院内移动、墙面碰撞、受教、试练、请帖、对练胜负、重试、退出和重连")
+	print("PASS: Godot 移动碰撞、受教试练、查看修习、请帖指引、自由对话、对练胜负和重连")
 	get_tree().quit(0)
 
 

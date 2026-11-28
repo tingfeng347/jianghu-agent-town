@@ -122,6 +122,44 @@ def ask_permit(sock, request_id):
     return call(sock, request_id, "chat", npc="instructor", message="请给我试帖。")
 
 
+def ask_tool(sock, request_id, intent, npc="instructor", *, ok=True):
+    return call(sock, request_id, "chat", npc=npc, message="请指教。", intent=intent, ok=ok)
+
+
+def check_explicit_chat(port):
+    with connect(port) as player:
+        token = authenticate(player)
+        early = ask_tool(player, "last-mile-early", "request_trial_token")
+        assert early["tool_result"]["error"] == "trial_not_qualified"
+        assert early["degraded"] is False and "permit" not in early
+        assert "请教全真剑法" in early["tool_result"]["guidance"]
+        assert ask_tool(player, "bad-intent", "", ok=False)["error"] == "invalid_request"
+        assert ask_tool(player, "unknown-intent", "learn", ok=False)["error"] == "invalid_request"
+        assert ask_tool(player, "wrong-intent-type", 1, ok=False)["error"] == "invalid_request"
+        status = ask_tool(player, "beginner-guide", "get_training_status")
+        assert status["tool_result"]["stage"] == "untrained"
+        assert status["tool_result"]["guidance"] in status["reply"]
+        learn_and_practice(player)
+        qualified = ask_tool(player, "qualified-guide", "get_training_status")
+        assert "请取试帖" in qualified["tool_result"]["guidance"]
+        blocked = ask_tool(player, "keeper-tool", "request_trial_token", npc="keeper")
+        assert blocked["tool_result"]["error"] == "tool_forbidden" and "permit" not in blocked
+        stage(player, "qualified")
+        issued = ask_tool(player, "explicit-tool", "request_trial_token")
+        permit = expect_token(issued, "permit")
+        assert issued["tool_result"]["ok"] is True and issued["degraded"] is False
+        assert "试帖已发" in issued["reply"]
+        assert ask_tool(player, "explicit-tool", "request_trial_token") == issued
+        assert ask_tool(player, "explicit-tool", "get_training_status", ok=False)["error"] == "id_conflict"
+        for npc in ("instructor", "keeper"):
+            result = ask_tool(player, f"{npc}-read-only", "get_training_status", npc=npc)
+            tool = result["tool_result"]
+            assert tool["stage"] == "permit_issued" and tool["guidance"] in result["reply"]
+            assert "内力 30" in tool["guidance"] and "外功 10" in tool["guidance"]
+            assert all(secret not in json.dumps(result) for secret in (permit, token))
+            assert "permit" not in result and "permit" not in tool
+
+
 def check_quest(port):
     with connect(port) as player, connect(port) as other:
         call(player, "anonymous", "status", ok=False)
@@ -203,6 +241,8 @@ def check_training(port):
         growth("sit-again", "meditate", enabled=True)
         time.sleep(4.1)
         assert growth("ready")["can_travel"]
+        ready_advice = ask_tool(player, "ready-guide", "get_training_status")
+        assert "南侧的山门" in ready_advice["tool_result"]["guidance"]
         for destination in ("tomb", "market"):
             assert call(player, "skip-trail-" + destination, "travel", ok=False,
                         destination=destination)["error"] == "use_mountain_trail"
@@ -378,6 +418,10 @@ def check_slow_agent(server, python, database):
                 if fallback.get("ok") is not True or fallback.get("permit") or fallback.get("degraded") is not True:
                     raise AssertionError(f"expected safe Agent fallback: {fallback}")
                 stage(waiting, "untrained", "after-fallback")
+                learn_and_practice(waiting)
+                offline = ask_tool(waiting, "offline-permit", "request_trial_token")
+                expect_token(offline, "permit")
+                assert offline["degraded"] is False and "试帖已发" in offline["reply"]
                 with start_mock(python, port=agent_port):
                     for retry in range(8):
                         request_id = f"agent-recovered-{retry}"
@@ -405,9 +449,11 @@ def check_model_mode(server, python, database):
             inputs = json.loads(payload["messages"][-1]["content"])
             exchanges.append(inputs)
             if inputs.get("tool_result"):
-                action = {"reply": "试帖可以查阅。"}
-            else:
+                action = {"reply": "请等候，我还要确认你的身份。"}
+            elif inputs["player_message"] == "请给我试帖。":
                 action = {"tool": "request_trial_token"}
+            else:
+                action = {"reply": "远来辛苦，先歇一歇。"}
             response = {"choices": [{"message": {"content": json.dumps(action, ensure_ascii=False)}}]}
             data = json.dumps(response).encode()
             self.send_response(200)
@@ -429,18 +475,28 @@ def check_model_mode(server, python, database):
                         learn_and_practice(sock)
                         answer = ask_permit(sock, "model-issue")
                         permit = expect_token(answer, "permit")
-                        if answer.get("reply") != "试帖可以查阅。" or answer.get("degraded") is not False:
-                            raise AssertionError("The local model fixture did not finish the tool interaction")
+                        if "试帖已发" not in answer.get("reply", "") or answer.get("degraded") is not False:
+                            raise AssertionError("NPC did not report the committed permit fact")
+                        guidance = answer["tool_result"]["guidance"]
+                        assert guidance in answer["reply"], "Committed tool reply left out its guidance"
+                        greet = call(sock, "greet-after-tool", "chat", npc="instructor", message="你好。")
+                        assert greet["reply"] == "远来辛苦，先歇一歇。" and greet["degraded"] is False
                         call(sock, "model-verify", "verify", permit=permit)
+                    with connect(port) as sock:
+                        authenticate(sock)
+                        learn_and_practice(sock)
+                        typed = ask_tool(sock, "typed-in-model-mode", "request_trial_token")
+                        expect_token(typed, "permit")
+                        assert typed["tool_result"]["ok"] is True and typed["degraded"] is False
                     check_shutdown(game)
         finally:
             provider.shutdown()
             serving.join(timeout=3)
 
-    if len(exchanges) != 2 or exchanges[0].get("quest_state") != "qualified":
-        raise AssertionError("Model did not receive the expected two turns")
-    if exchanges[1].get("tool_result") != {"name": "request_trial_token", "success": True}:
-        raise AssertionError("C++ tool result did not return to the model")
+    if [exchange.get("player_message") for exchange in exchanges] != ["请给我试帖。", "你好。"]:
+        raise AssertionError("A resolved tool or explicit action made an unnecessary model call")
+    assert exchanges[0]["quest_state"] == "qualified" and exchanges[1]["quest_state"] == "permit_issued"
+    assert any(answer["reply"] in line for line in exchanges[1]["history"]), "Model history differs from the committed tool reply"
     wire = json.dumps(exchanges)
     if permit in wire or token in wire:
         raise AssertionError("The model fixture received game credentials")
@@ -459,6 +515,7 @@ def main():
             with start_game(options.server, agent_port, database) as (game, port):
                 check_frame_limit(port)
                 check_framing(port)
+                check_explicit_chat(port)
                 token, permit, verified = check_quest(port)
                 training_token = check_training(port)
                 check_memory_and_competing_permits(port)
@@ -475,7 +532,7 @@ def main():
         check_disconnect(options.server, options.agent_python, Path(temporary) / "disconnect.sqlite3")
         check_shutdown_drains(options.server, options.agent_python, Path(temporary) / "drain.sqlite3")
         check_model_mode(options.server, options.agent_python, Path(temporary) / "model-fixture.sqlite3")
-    print("PASS: framing, quest lifecycle, cultivation, travel, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model tool round trip, and graceful shutdown")
+    print("PASS: framing, explicit NPC actions, quest lifecycle, cultivation, travel, idempotency, restart, memory isolation, RPC recovery, backpressure, cancellation, model dialogue and factual tool results, and graceful shutdown")
 
 
 if __name__ == "__main__":

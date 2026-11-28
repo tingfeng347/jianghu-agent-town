@@ -70,7 +70,6 @@ private:
         AgentTurn turn;
         Json input;
         bool locked = false;
-        Json committed;
     };
 
     template <class Work, class Complete>
@@ -174,27 +173,22 @@ private:
         enqueue(db_, request, [this, request, chat, response = std::move(response)] {
             return quest_.finish_chat(*request->player, request->id, chat->input, response, request->control.get());
         }, [this, request, chat](std::optional<Json> result, const char* failure) {
-            complete_chat(request, chat, result ? std::move(*result) :
-                (chat->committed.is_object() ? chat->committed : error(failure)));
+            complete_chat(request, chat, result ? std::move(*result) : error(failure));
         });
     }
 
-    void agent_turn(const RequestPtr& request, const std::shared_ptr<Chat>& chat, bool final) {
+    void agent_turn(const RequestPtr& request, const std::shared_ptr<Chat>& chat) {
         enqueue(rpc_, request, [this, request, turn = chat->turn] { return decide(*request, turn); },
-                [this, request, chat, final](std::optional<AgentDecision> decision, const char* failure) {
-            if (!decision && std::string_view(failure) == "busy" && !final) {
+                [this, request, chat](std::optional<AgentDecision> decision, const char* failure) {
+            if (!decision && std::string_view(failure) == "busy") {
                 complete_chat(request, chat, error(failure));
                 return;
             }
             if (decision && decision->kind == AgentDecision::Kind::reply) {
-                auto result = final ? chat->committed : success();
+                auto result = success();
                 result["reply"] = std::move(decision->reply);
                 result["degraded"] = false;
                 persist_dialogue(request, chat, std::move(result));
-                return;
-            }
-            if (final) {
-                complete_chat(request, chat, chat->committed);
                 return;
             }
             if (decision && (decision->kind == AgentDecision::Kind::get_training_status ||
@@ -212,25 +206,19 @@ private:
             "get_training_status" : "request_trial_token";
         enqueue(db_, request, [this, request, chat, tool] {
             return quest_.chat_tool(*request->player, request->id, chat->input, tool, request->control.get());
-        }, [this, request, chat, tool](std::optional<Json> result, const char* failure) {
-            if (!result || !result->value("ok", false) || !result->contains("tool_result")) {
-                complete_chat(request, chat, result ? std::move(*result) : error(failure));
-                return;
-            }
-            auto& tool_result = (*result)["tool_result"];
-            chat->turn.quest_state = result->value("stage", "");
-            // Permit and session credentials stay inside the authoritative server.
-            chat->turn.tool_result = AgentToolResult{tool, tool_result.value("ok", false),
-                tool_result.value("error", chat->turn.quest_state)};
-            chat->committed = std::move(*result);
-            agent_turn(request, chat, true);
+        }, [this, request, chat](std::optional<Json> result, const char* failure) {
+            complete_chat(request, chat, result ? std::move(*result) : error(failure));
         });
     }
 
     void start_chat(const RequestPtr& request) {
         const auto npc = field(request->input, "npc", 24);
         const auto message = field(request->input, "message", 512);
-        if (request->input.size() != 2 || !npc || !message || (*npc != "instructor" && *npc != "keeper")) {
+        const bool has_intent = request->input.contains("intent");
+        const auto intent = field(request->input, "intent", 24);
+        if (request->input.size() != (has_intent ? 3u : 2u) || !npc || !message ||
+            (*npc != "instructor" && *npc != "keeper") ||
+            (has_intent && (!intent || (*intent != "get_training_status" && *intent != "request_trial_token")))) {
             reactor_.finish(*request, error("invalid_request"));
             return;
         }
@@ -244,6 +232,11 @@ private:
             return;
         }
         chat->locked = true;
+        if (intent) {
+            call_tool(request, chat, *intent == "get_training_status" ?
+                AgentDecision::Kind::get_training_status : AgentDecision::Kind::request_trial_token);
+            return;
+        }
         enqueue(db_, request, [this, request, npc] {
             const auto player = *request->player;
             const auto previous = quest_.replay(player, request->id, request->op, request->input);
@@ -259,7 +252,7 @@ private:
                 chat->turn.history.push_back("玩家：" + entry.value("user", ""));
                 chat->turn.history.push_back("NPC：" + entry.value("assistant", ""));
             }
-            agent_turn(request, chat, false);
+            agent_turn(request, chat);
         });
     }
 

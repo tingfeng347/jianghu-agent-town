@@ -326,6 +326,31 @@ const char* training_reply(const Player& player) {
     return replies.at(player.stage);
 }
 
+std::string training_guidance(const Player& player, const Growth& growth) {
+    if (player.stage == untrained) return "先向师父请教全真剑法。";
+    if (player.stage == taught) return "按左、右、确认完成全真剑法试练。";
+    if (player.stage == qualified) return "试练已合格，向师父请取试帖。";
+    if (!growth.can_travel(player)) {
+        const int inner_missing = std::max(0, inner_required - growth.inner_milli / milli_per_point);
+        const int outer_missing = std::max(0, outer_required - growth.outer);
+        std::string guidance = "出山还差";
+        if (inner_missing > 0) guidance += "内力 " + std::to_string(inner_missing) + " 点";
+        if (outer_missing > 0) {
+            if (inner_missing > 0) guidance += "、";
+            guidance += "外功 " + std::to_string(outer_missing) + " 点";
+        }
+        guidance += "。";
+        if (inner_missing > 0) guidance += "可在内院打坐提升内力。";
+        if (outer_missing > 0) guidance += "可再练一遍全真剑法提升外功。";
+        return guidance;
+    }
+    if (growth.scene == "courtyard") return "可从全真教内院南侧的山门出山。";
+    if (growth.scene == "trail") return "沿山门外驿道左行可去活死人墓，右行可往山下市街。";
+    if (growth.scene == "market") return "可从山下市街返回山门外驿道。";
+    if (player.stage == permit_issued) return "向古墓守门人出示试帖。";
+    return "可从活死人墓返回山门外驿道。";
+}
+
 void migrate_growth(sqlite3* database) {
     {
         Statement version(database, "PRAGMA user_version");
@@ -622,11 +647,12 @@ Json Quest::chat_tool(std::int64_t id, const std::string& request, const Json& i
     if (!admit(control)) return error("request_timeout");
 
     Json tool_result;
-    const char* reply = nullptr;
+    const auto growth = load_growth(database_.get(), id, *player);
+    std::string reply;
     bool provide_permit = false;
     if (tool == "get_training_status") {
         tool_result = state_reply(*player, false);
-        reply = training_reply(*player);
+        reply = "这是你当前的试练进度。";
     } else if (tool != "request_trial_token") {
         tool_result = error("invalid_tool");
         reply = "这件事我办不了。";
@@ -644,9 +670,12 @@ Json Quest::chat_tool(std::int64_t id, const std::string& request, const Json& i
     }
 
     tool_result["stage"] = stages.at(player->stage);
+    const auto guidance = training_guidance(*player, growth);
+    tool_result["guidance"] = guidance;
+    reply += guidance;
     auto response = state_reply(*player, provide_permit);
     response["reply"] = reply;
-    response["degraded"] = true;
+    response["degraded"] = false;
     response["tool_result"] = std::move(tool_result);
     save_chat(database_.get(), id, request, input, response);
     transaction.commit();
@@ -664,33 +693,7 @@ Json Quest::finish_chat(std::int64_t id, const std::string& request, const Json&
     if (degraded == response.end() || !degraded->is_boolean()) return error("invalid_agent_reply");
 
     Transaction transaction(database_.get());
-    if (auto prior = replay(id, request, "chat", input)) {
-        const auto stored_tool = prior->find("tool_result");
-        const auto tool = response.find("tool_result");
-        const bool matching_tool = tool != response.end() && stored_tool != prior->end() &&
-                                   *stored_tool == *tool;
-        if (!matching_tool || *degraded == true || prior->value("degraded", false) == false ||
-            !admit(control)) {
-            return *prior;
-        }
-
-        (*prior)["reply"] = reply;
-        (*prior)["degraded"] = false;
-        Statement update(database_.get(),
-            "UPDATE quest_requests SET response = ? WHERE player = ? AND request_id = ?");
-        update.bind(1, prior->dump());
-        update.bind(2, id);
-        update.bind(3, request);
-        update.write();
-        Statement memory(database_.get(),
-            "UPDATE quest_memory SET assistant = ? WHERE player = ? AND request_id = ?");
-        memory.bind(1, reply);
-        memory.bind(2, id);
-        memory.bind(3, request);
-        memory.write();
-        transaction.commit();
-        return *prior;
-    }
+    if (const auto prior = replay(id, request, "chat", input)) return *prior;
 
     const auto player = load_player(database_.get(), id);
     if (!player) return error("invalid_session");

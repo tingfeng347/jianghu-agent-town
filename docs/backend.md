@@ -4,7 +4,7 @@
 
 Godot 到 C++ 使用 TCP 长度帧。C++ Reactor 的共享事件循环负责连接、输入输出缓冲、截止时间和调度。Linux 通过 LT epoll 与 eventfd 监听套接字并接收后台完成事件。Windows 和 macOS 用 Boost.Asio 监听套接字，并把 Agent 与 SQLite 工作者的完成事件投递回事件循环。连接用独立编号关联回包，旧连接的任务完成后不会写入后来的连接。定时器用按截止时间排序的集合，连接空闲上限 30 秒。终端的 Ctrl+C 触发停止接单、限时排空和退出。Linux 和 macOS 也处理 SIGTERM，Windows 控制台支持 Ctrl+Break。
 
-C++ 用复用的 gRPC channel 调用 Python 的 `DecideNextAction`。Python 可返回台词或提议工具。C++ 校验 NPC 权限和试练进度，提交业务与重放结果，再把工具结果交回 Python 生成台词。一次聊天最多进行两次 RPC 和一次工具执行。如果第二次 RPC 失败，SQLite 中的确定性回复与已提交的试帖可以恢复。记忆按玩家与 NPC 隔离，只向 Agent 提供最近四轮，重放表单独记录请求参数与结果。
+C++ 用复用的 gRPC channel 调用 Python 的 `DecideNextAction`。自由对话由 Python 返回台词或提议工具。明确的修习查询和请帖可直接到达 C++ 的同一套工具规则。C++ 校验 NPC 权限和试练进度，在 SQLite 中提交业务状态与可重放结果，并用执行事实生成工具台词。记忆按玩家与 NPC 隔离，只向 Agent 提供最近四轮，重放表记录请求参数与结果。
 
 ## 游戏连接
 
@@ -17,10 +17,10 @@ C++ 用复用的 gRPC channel 调用 Python 的 `DecideNextAction`。Python 可�
 | `status` | 无 | `stage`、已发放时的 `permit` |
 | `learn` | 无 | 练武坪受教后的 `stage` |
 | `practice` | `moves: ["left","right","confirm"]` | 顺序正确并已受教则进入 `qualified` |
-| `chat` | `npc: "instructor"` 或 `"keeper"`、`message`（最多 512 UTF-8 字节） | `reply`、`stage`、`degraded`，可附 `tool_result`，教习成功发帖时带 `permit` |
+| `chat` | `npc: "instructor"` 或 `"keeper"`、`message`（最多 512 UTF-8 字节），可选 `intent` 为 `get_training_status` 或 `request_trial_token` | `reply`、`stage`、`degraded`，可附 `tool_result`，教习成功发帖时带 `permit` |
 | `verify` | `permit` | 墓口校验会话所属试帖，通过时进入 `tomb_verified` |
 
-阶段顺序为 `untrained → taught → qualified → permit_issued → tomb_verified`。Mock 对教习说「请给我试帖」可触发工具提议。对话里的 `ok` 表示聊天完成，实际工具结果以 `tool_result.ok` 为准。客户端可按 `stage` 更新界面。台词是展示内容，实际状态看结构化字段。
+阶段顺序为 `untrained → taught → qualified → permit_issued → tomb_verified`。Godot 的请帖与查看修习发送明确意图。自由对话也可由 Agent 提议工具。对话里的 `ok` 表示聊天完成，实际工具结果以 `tool_result.ok` 为准。查修习可附 `tool_result.guidance`，基于现有阶段、功力和地点返回下一步。客户端可按 `stage` 更新界面。
 
 相同玩家用相同 ID 和参数重试已记录的业务操作时会重放结果。修改已记录请求的参数会返回 `id_conflict`。同一连接的同 ID 在途副本共享首次回复。服务器过载时返回 `busy`，客户端可以按原 ID 稍后重试。收到 `request_timeout` 或在响应前断开时，先重连并查询或重放原请求。事务可能已进入提交阶段。档案令牌和本地数据库包含演示身份及对话记录，应保留在本机。
 
