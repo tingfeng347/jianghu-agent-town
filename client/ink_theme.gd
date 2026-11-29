@@ -27,7 +27,7 @@ static func make_theme() -> Theme:
 	var result := Theme.new()
 	var font := SystemFont.new()
 	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "sans-serif"])
-	result.default_font = font
+	result.default_font = bundled_font(font)
 	result.default_font_size = 16
 	result.set_color("font_color", "Label", INK)
 	result.set_color("font_color", "Button", INK)
@@ -53,10 +53,17 @@ static func make_theme() -> Theme:
 	return result
 
 
-static func title_font() -> SystemFont:
+static func bundled_font(system_font: Font) -> Font:
+	const FALLBACK_PATH := "res://art/portable-font.ttf"
+	if ResourceLoader.exists(FALLBACK_PATH, "FontFile"):
+		return load(FALLBACK_PATH) as Font
+	return system_font
+
+
+static func title_font() -> Font:
 	var font := SystemFont.new()
 	font.font_names = PackedStringArray(["Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei UI"])
-	return font
+	return bundled_font(font)
 
 
 static func color_button(button: Button, color: Color, hover: Color, ink: Color) -> void:

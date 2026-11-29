@@ -126,7 +126,7 @@ def model_configuration(env, enabled):
     return supplied
 
 
-def play(godot, build, interpreter, cache, save_dir, env, verify, model):
+def play(godot, build, interpreter, cache, save_dir, env, verify, model, portable=False):
     binary_name = "zhongnan_server.exe" if os.name == "nt" else "zhongnan_server"
     server = build / binary_name
     generated = build / "rpc-python"
@@ -149,7 +149,10 @@ def play(godot, build, interpreter, cache, save_dir, env, verify, model):
             [server, str(game_port), str(agent_port), save_dir / "world.sqlite3"], env=env))
         wait_for_game(game, game_port)
         ready(game_port)
-        command = [godot, "--path", str(ROOT / "client")]
+        command = [godot] if portable else [godot, "--path", str(ROOT / "client")]
+        verify_log = save_dir / "godot.log"
+        if portable and verify:
+            command += ["--log-file", str(verify_log)]
         if verify:
             command += ["--headless", "--max-fps", "120", "--", f"--journey-smoke={game_port}"]
         else:
@@ -158,8 +161,9 @@ def play(godot, build, interpreter, cache, save_dir, env, verify, model):
         print(f"游戏与 Agent 已就绪（模式：{mode}）。", flush=True)
         if verify:
             result = subprocess.run(command, env=env, timeout=120, capture_output=True)
-            sys.stdout.buffer.write(result.stdout)
-            if result.returncode or b"PASS:" not in result.stdout or b"SCRIPT ERROR:" in result.stderr:
+            output = verify_log.read_bytes() if portable and verify_log.exists() else result.stdout
+            sys.stdout.buffer.write(output)
+            if result.returncode or b"PASS:" not in output or b"SCRIPT ERROR:" in output + result.stderr:
                 raise RuntimeError(result.stderr.decode("utf-8", errors="replace") or "Godot 未完成验收。")
         else:
             with subprocess.Popen(command, env=env) as client:
@@ -181,6 +185,7 @@ def play(godot, build, interpreter, cache, save_dir, env, verify, model):
 
 def main():
     parser = argparse.ArgumentParser(description="构建并启动终南山试玩版")
+    parser.add_argument("--portable", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--godot", help="已安装的 Godot 4.5.1 可执行文件")
     parser.add_argument("--prefix", type=Path, help="依赖安装前缀，例如 MSYS2 的 ucrt64")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/play")
@@ -195,9 +200,6 @@ def main():
     cache = ROOT / ".local/play"
     temporary = cache / "temp"
     temporary.mkdir(parents=True, exist_ok=True)
-    godot = executable("godot", options.godot,
-                       [Path("/Applications/Godot.app/Contents/MacOS/Godot"),
-                        *sorted((ROOT / ".local/godot-4.5.1").glob("*console.exe"))])
     env = os.environ.copy()
     model = model_configuration(env, options.model)
     env.update(TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary))
@@ -208,6 +210,14 @@ def main():
         appdata = cache / "godot"
         appdata.mkdir(exist_ok=True)
         env.update(APPDATA=str(appdata), LOCALAPPDATA=str(appdata))
+    if options.portable:
+        game = executable("JianghuGame.exe", ROOT / "game/JianghuGame.exe")
+        play(game, ROOT / "server", sys.executable, cache, options.save_dir.resolve(),
+             env, options.verify, model, portable=True)
+        return
+    godot = executable("godot", options.godot,
+                       [Path("/Applications/Godot.app/Contents/MacOS/Godot"),
+                        *sorted((ROOT / ".local/godot-4.5.1").glob("*console.exe"))])
     build = options.build_dir.resolve()
     with profile_lock(cache, "build.lock"):
         interpreter = python_runtime(cache, options.runtime_python, env)

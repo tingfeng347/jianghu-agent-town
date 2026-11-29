@@ -2,7 +2,17 @@
 
 从全真教内院起步的 2D 武侠原型。玩家穿越成断臂前的杨过，可以在行旅手札填写或修改江湖化名，可随师父和师兄学重阳剑法，也可直接走出山门，沿驿道前往活死人墓或山下市街，也可从市集探访华山、绝情谷、襄阳和桃花岛。Godot 负责行走与切磋，C++ 服务端维护成长、出山和档案，Python Agent 负责当地人物对话、个别见闻和工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
 
-[本地运行](#本地运行) · [使用自己的 AI 模型](#使用自己的-ai-模型) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [存档与验收](#存档与验收)
+[Windows 试玩包](#windows-试玩包) · [本地运行](#本地运行) · [使用自己的 AI 模型](#使用自己的-ai-模型) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [存档与验收](#存档与验收)
+
+## Windows 试玩包
+
+从 [GitHub Release v0.2.2](https://github.com/yuexihuanchen/jianghu-agent-town/releases/tag/v0.2.2) 下载 `Jianghu-Windows-x64-local-preview.zip`，将整个 ZIP 解压到可写目录，双击 `Play.exe`。包内带有游戏客户端、C++ 服务、Python Agent 和中文字体。Release 中附有同名 SHA-256 校验文件。
+
+默认离线试玩，走近师兄或场景路标后按 **E**。可以从全真教练剑、切磋，也可以直接出山探访古墓、市集及各地。各区域介绍与实机截图见下文。退出游戏后后台进程会自动关闭，存档位于解压目录下的 `.local/play/save/`。
+
+要使用自己的模型，在解压目录打开 PowerShell，运行 `.\Play.exe --model`，按提示填入模型地址、名称和 API 密钥。[模型设置说明](#使用自己的-ai-模型)
+
+这是 Windows x64 预览包。本机隔离验收已通过，独立干净 Windows 机器验收仍待完成。[构建与验收说明](docs/windows-package.md)
 
 ## 试玩流程
 
@@ -169,3 +179,7 @@ python -m jianghu --model
 - 感谢 [Datawhale 社区、Hello-Agents 作者及贡献者](https://github.com/datawhalechina/hello-agents)。项目的虚拟小镇与 NPC Agent 思路来自[第 15 章《构建赛博小镇》](https://github.com/datawhalechina/hello-agents/blob/main/docs/chapter15/Chapter15-Building-Cyber-Town.md)。原案例的代码和素材可在其[案例目录](https://github.com/datawhalechina/hello-agents/tree/main/code/chapter15/Helloagents-AI-Town)查看。
 - 感谢 [markparticle 与 WebServer 贡献者](https://github.com/markparticle/WebServer)。本项目参考了其 epoll、缓冲区、线程和定时器的设计思路。参考仓库遵循其自身的 Apache-2.0 许可。
 - 院落、门外驿道、古墓内外、市街和四处远行场景背景为本项目生成插画，角色由本项目绘制。参考仓库的本地副本和素材保存在 Git 忽略目录。
+
+## 粉丝作品说明
+
+我是金庸《神雕侠侣》的忠实粉丝。这个项目只是我自己玩的游戏 Demo。如果涉及任何版权信息，我将第一时间整改。
