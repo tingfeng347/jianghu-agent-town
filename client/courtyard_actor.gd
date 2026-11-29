@@ -14,11 +14,14 @@ const PALETTES := {
 	"instructor": [Color("#726b60"), Color("#303d42"), Color("#9b9689"), Color("#f0dcc3"), Color("#e5bc6d")],
 	"disciple": [Color("#964b3d"), Color("#5d3433"), Color("#cb7f61"), Color("#ecd5a8"), Color("#efab7a")],
 	"senior": [Color("#526846"), Color("#303e37"), Color("#8b9d73"), Color("#f0e4c6"), Color("#c1c88c")],
+	"longnu": [Color("#f4f1e9"), Color("#c9cecf"), Color("#eef9f7"), Color("#fcf8ef"), Color("#cbd5da")],
+	"wheel_master": [Color("#935735"), Color("#4a2828"), Color("#d4a659"), Color("#f1d8ae"), Color("#d9ab65")],
 	"visitor": [Color("#74676e"), Color("#453945"), Color("#9f8897"), Color("#eee1c8"), Color("#c1afb9")],
 	"merchant": [Color("#866b48"), Color("#53402d"), Color("#b39766"), Color("#f1e0c0"), Color("#bf8d57")],
 	"traveller": [Color("#52615e"), Color("#343e40"), Color("#7f9286"), Color("#e8d9bc"), Color("#b0b9a5")],
 }
 
+var wooden_sword := false
 var role := "player"
 var facing := Vector2.DOWN
 var moving := false
@@ -62,6 +65,14 @@ func _draw() -> void:
 	elif action == "meditate":
 		body.y += 10.0
 
+	if action == "huashan_strike":
+		draw_arc(body + Vector2(0, -22), 31, -0.8, 1.4, 24, Color("#e8c684"), 3, true)
+	if action == "jade_strike":
+		draw_arc(body + Vector2(0, -24), 34, -2.8, 0.7, 24, Color("#99eee2"), 3, true)
+	if role == "wheel_master":
+		for i in 5:
+			var center := body + Vector2(-15 + i * 7, -26 - absf(i - 2) * 2)
+			draw_arc(center, 6.5, 0, TAU, 12, Color("#d8ab54").lerp(Color("#a6aaad"), i / 4.0), 2, true)
 	ground(palette[4])
 	if action == "meditate":
 		draw_arc(Vector2(0, -8), 26, pose_clock, pose_clock + 4.6, 24, Color("#d6e7a9b0"), 2, true)
@@ -143,7 +154,7 @@ func sleeves(body: Vector2, palette: Array, lean: float) -> void:
 		var hand := body + Vector2(i * 16.0 + lean, -29.0 + i * stride)
 		if action == "guard":
 			hand = body + Vector2(i * 7.0 + lean * 3.0, -39.0)
-		elif action == "strike" and i == dominant:
+		elif action in ["strike", "jade_strike", "huashan_strike"] and i == dominant:
 			hand = body + Vector2(0.0, -36.0) + target * 34.0
 		elif action == "dodge":
 			hand = body + Vector2(i * 19.0 - lean * 4.0, -33.0)
@@ -157,7 +168,10 @@ func sleeves(body: Vector2, palette: Array, lean: float) -> void:
 		draw_line(hand + across * 4.2, hand - across * 4.3, hem, 3.1, true)
 		draw_circle(hand + delta.normalized() * 2.1, 3.1, INK, true, -1.0, true)
 		draw_circle(hand + delta.normalized() * 2.6, 2.2, SKIN, true, -1.0, true)
-		if action == "strike" and i == dominant and pose_clock < 0.25:
+		if wooden_sword and i == dominant:
+			var tip := hand + Vector2(signf(facing.x) if absf(facing.x) > 0.1 else 1.0, -1.6) * 13.0
+			draw_line(hand, tip, Color("#c6955b"), 3, true)
+		if action in ["strike", "jade_strike", "huashan_strike"] and i == dominant and pose_clock < 0.25:
 			var radius := 9.0 + pose_clock * 20.0
 			draw_arc(hand + target * 4.0, radius, target.angle() - 0.9, target.angle() + 0.9,
 				12, Color(ink, 0.94), 2.0, true)

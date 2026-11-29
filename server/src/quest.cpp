@@ -158,6 +158,7 @@ std::string make_token() {
 struct Player {
     int stage;
     std::string permit;
+    std::string display_name;
 };
 
 struct Growth {
@@ -166,50 +167,57 @@ struct Growth {
     int elixirs;
     std::string scene;
 
-    bool can_travel(const Player& player) const {
-        return player.stage >= permit_issued && inner_milli >= inner_required * milli_per_point &&
-               outer >= outer_required;
-    }
+    bool has_sword = false;
+    bool sword_equipped = false;
+    bool knows_jade = false;
+    bool knows_huashan = false;
 
-    Json snapshot(const Player& player, bool meditating) const {
+    Json snapshot(const Player&, bool meditating) const {
         const int inner = inner_milli / milli_per_point;
         return {{"inner", inner}, {"outer", outer}, {"power", inner + outer}, {"elixirs", elixirs},
-                {"meditating", meditating}, {"can_travel", can_travel(player)}, {"scene", scene},
+                {"meditating", meditating}, {"can_travel", true}, {"has_sword", has_sword}, {"sword_equipped", sword_equipped}, {"knows_jade", knows_jade},
+                {"knows_huashan", knows_huashan}, {"scene", scene},
                 {"inner_required", inner_required}, {"outer_required", outer_required}};
     }
 };
 
 Growth load_growth(sqlite3* database, std::int64_t id, const Player& player) {
     Statement query(database,
-        "SELECT inner_milli, outer_skill, elixirs, scene FROM quest_growth WHERE player = ?");
+        "SELECT inner_milli, outer_skill, elixirs, scene, has_sword, sword_equipped, knows_jade, "
+        "EXISTS(SELECT 1 FROM quest_journey WHERE player = quest_growth.player AND event = 'show_form') "
+        "FROM quest_growth WHERE player = ?");
     query.bind(1, id);
     if (!query.row()) return {0, player.stage >= qualified ? 10 : 0, 1, "courtyard"};
     return {static_cast<int>(query.integer(0)), static_cast<int>(query.integer(1)),
-            static_cast<int>(query.integer(2)), query.text(3)};
+            static_cast<int>(query.integer(2)), query.text(3), query.integer(4) != 0, query.integer(5) != 0, query.integer(6) != 0, query.integer(7) != 0};
 }
 
 void save_growth(sqlite3* database, std::int64_t id, const Growth& growth) {
     Statement update(database,
-        "INSERT INTO quest_growth(player, inner_milli, outer_skill, elixirs, scene) VALUES (?, ?, ?, ?, ?) "
+        "INSERT INTO quest_growth(player, inner_milli, outer_skill, elixirs, scene, has_sword, sword_equipped, knows_jade) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(player) DO UPDATE SET inner_milli = excluded.inner_milli, "
-        "outer_skill = excluded.outer_skill, elixirs = excluded.elixirs, scene = excluded.scene");
+        "outer_skill = excluded.outer_skill, elixirs = excluded.elixirs, scene = excluded.scene, "
+        "has_sword = excluded.has_sword, sword_equipped = excluded.sword_equipped, knows_jade = excluded.knows_jade");
     update.bind(1, id);
     update.bind(2, growth.inner_milli);
     update.bind(3, growth.outer);
     update.bind(4, growth.elixirs);
     update.bind(5, growth.scene);
+    update.bind(6, growth.has_sword);
+    update.bind(7, growth.sword_equipped);
+    update.bind(8, growth.knows_jade);
     update.write();
 }
 
 std::optional<Player> load_player(sqlite3* database, std::int64_t player) {
-    Statement query(database, "SELECT stage, permit FROM quest_players WHERE id = ?");
+    Statement query(database, "SELECT stage, permit, display_name FROM quest_players WHERE id = ?");
     query.bind(1, player);
     if (!query.row()) return std::nullopt;
-    return Player{static_cast<int>(query.integer(0)), query.text(1)};
+    return Player{static_cast<int>(query.integer(0)), query.text(1), query.text(2)};
 }
 
 Json state_reply(const Player& player, bool include_permit) {
-    Json response = {{"ok", true}, {"stage", stages.at(player.stage)}};
+    Json response = {{"ok", true}, {"stage", stages.at(player.stage)}, {"display_name", player.display_name}};
     if (include_permit && !player.permit.empty()) response["permit"] = player.permit;
     return response;
 }
@@ -245,8 +253,35 @@ std::string string_field(const Json& object, const char* key) {
     return field->get<std::string>();
 }
 
+struct JourneyNpc {
+    std::string_view id;
+    std::string_view scene;
+    std::string_view witnessed_event;
+    const char* evidence;
+};
+
+constexpr std::array<JourneyNpc, 11> journey_npcs{{
+    {"hong", "huashan", "watch_duel", "你方才在雪脊旁看了半天，倒耐得住风雪。"},
+    {"ouyang", "huashan", "show_form", "孩儿，你刚才代演那一式，已摸着运劲的门道。"},
+    {"valley_guest", "jueqing_valley", "help_traveler", "多亏你扶我离开情花径。"},
+    {"gongsun", "jueqing_valley", "help_traveler", "那位旅人告诉我，是杨过救了他。多谢你出手。"},
+    {"guzhu", "jueqing_valley", "valley_gate", "方才你走到内院门口。若有事，请先在庄门说清。"},
+    {"guo", "xiangyang", "take_medicine", "过儿，我把药箱交给你了。去找蓉儿吧。"},
+    {"huang", "xiangyang", "deliver_medicine", "过儿，你送来的药箱已交给医棚。"},
+    {"boatman", "peach_island", "read_landmark", "我方才说的潮声与刻石，便是辨认回程的线索。"},
+    {"yaoshi", "peach_island", "explain_path", "你刚才说的辨路之法有点意思。"},
+    {"porter", "market", "take_errand", "少侠，我方才托你找的货单是交给前面那位行商的。"},
+    {"merchant", "market", "report_errand", "你已经帮我找回了那张货单，多谢。"}
+}};
+
+auto find_journey_npc(std::string_view id) {
+    return std::find_if(journey_npcs.begin(), journey_npcs.end(), [&](const JourneyNpc& npc) {
+        return npc.id == id;
+    });
+}
+
 bool valid_npc(const std::string& npc) {
-    return npc == "instructor" || npc == "keeper";
+    return npc == "instructor" || npc == "keeper" || find_journey_npc(npc) != journey_npcs.end();
 }
 
 bool valid_chat(const Json& input) {
@@ -321,9 +356,26 @@ Json apply_action(sqlite3* database, std::int64_t id, Player& player,
 const char* training_reply(const Player& player) {
     constexpr std::array<const char*, 5> replies{
         "请先到练武坪受教。", "已受教，请依次按左、右、确认。",
-        "试练已合格，可向教习请取试帖。", "试帖已发，功力达标后可从山门外往古墓。", "墓口已经查验通过。"
+        "试练已合格，可向教习请取试帖。", "试帖已发，可携帖往古墓拜访。", "墓口已经查验通过。"
     };
     return replies.at(player.stage);
+}
+
+std::string training_guidance(const Player& player, const Growth& growth) {
+    if (player.stage == untrained) return "先向师父请教重阳剑法。";
+    if (player.stage == taught) return "按左、右、确认完成重阳剑法试练。";
+    if (player.stage == qualified) return "试练已合格，向师父请取试帖。";
+    if (growth.scene == "courtyard") return "可从全真教内院南侧的山门出山。";
+    if (growth.scene == "trail") return "沿山门外驿道左行可去活死人墓，右行可往山下市街。";
+    if (growth.scene == "market") return "可从山下市街返回山门外驿道。";
+    if (player.stage == permit_issued) return "向古墓守门人出示试帖。";
+    return "可从活死人墓返回山门外驿道。";
+}
+
+int schema_version(sqlite3* database) {
+    Statement version(database, "PRAGMA user_version");
+    if (!version.row()) sqlite_failure(database);
+    return static_cast<int>(version.integer(0));
 }
 
 void migrate_growth(sqlite3* database) {
@@ -353,7 +405,95 @@ void migrate_growth(sqlite3* database) {
     execute(database, "ALTER TABLE quest_growth_next RENAME TO quest_growth; PRAGMA user_version = 1;");
 }
 
+constexpr std::array<std::string_view, 4> remote_places{
+    "huashan", "jueqing_valley", "xiangyang", "peach_island"
+};
+
+bool is_remote(std::string_view scene) {
+    return std::find(remote_places.begin(), remote_places.end(), scene) != remote_places.end();
+}
+
+bool valid_name(const std::string& name) {
+    if (name.empty() || name.size() > 48 || name.front() == ' ' || name.back() == ' ' ||
+        name.find("　") != std::string::npos) return false;
+    int length = 0;
+    // The JSON parser has already verified UTF-8.
+    for (unsigned char byte : name) {
+        if (byte < 32 || byte == 127) return false;
+        if ((byte & 0xc0) != 0x80) ++length;
+    }
+    return length <= 12;
+}
+
+struct Journey {
+    std::string_view scene;
+    std::string_view start;
+    std::string_view checkpoint;
+    std::string_view finish;
+    const char* started;
+    const char* checked;
+    const char* finished;
+};
+
+constexpr std::array<Journey, 5> journeys{{
+    {"huashan", "watch_duel", "", "show_form", "你看清了华山前辈推演招式的节奏。", "",
+        "欧阳锋指点你一式伏身运劲，解锁华山掌式。外功 +5。"},
+    {"jueqing_valley", "help_traveler", "", "ask_herbs", "你扶伤者离开了情花径。", "",
+        "公孙绿萼谢你照顾伤者，指出绕开情花的药径。外功 +5。"},
+    {"xiangyang", "take_medicine", "inspect_medicine", "deliver_medicine", "郭靖请你携药箱到医棚核对。", "医棚点验了药箱，可去交给黄蓉。",
+        "黄蓉收下药箱，让医棚先给伤者用药。外功 +5。"},
+    {"peach_island", "read_landmark", "read_stele", "explain_path", "艄公让你留意林口那方刻石。", "你辨出了刻石所指的岔路。",
+        "黄药师听完你辨路的过程，指点了一式身法。外功 +5。"},
+    {"market", "take_errand", "find_manifest", "report_errand", "脚夫请你找回落在货架边的单子。", "你找到了夹在货箱间的货单。",
+        "行商收回货单，向你道谢。外功 +5。"}
+}};
+
+bool has_journey_event(sqlite3* database, std::int64_t player, std::string_view event) {
+    Statement check(database, "SELECT 1 FROM quest_journey WHERE player = ? AND event = ?");
+    check.bind(1, player);
+    check.bind(2, std::string(event));
+    return check.row();
+}
+
+bool record_journey_event(sqlite3* database, std::int64_t player, const std::string& event) {
+    Statement insert(database, "INSERT OR IGNORE INTO quest_journey(player,event) VALUES (?,?)");
+    insert.bind(1, player);
+    insert.bind(2, event);
+    insert.write();
+    return sqlite3_changes(database) != 0;
+}
+
+Json journey_action(sqlite3* database, std::int64_t player, Growth& growth, const std::string& event) {
+    if (growth.scene == "jueqing_valley" && event == "valley_gate") {
+        record_journey_event(database, player, event);
+        const bool know_path = has_journey_event(database, player, "ask_herbs");
+        return {{"ok", true}, {"follow_herb_path", know_path},
+                {"event_reply", know_path ? "循绿萼所指的药径绕过情花。" : "公孙止拦在门前：内院谢绝访客。"}};
+    }
+    const auto it = std::find_if(journeys.begin(), journeys.end(), [&](const Journey& journey) {
+        return journey.scene == growth.scene;
+    });
+    if (it == journeys.end() || event.empty() ||
+        (event != it->start && event != it->finish && event != it->checkpoint)) {
+        return error("journey_unavailable");
+    }
+    const bool finishing = event == it->finish;
+    if (event != it->start) {
+        const auto requirement = finishing && !it->checkpoint.empty() ? it->checkpoint : it->start;
+        if (!has_journey_event(database, player, requirement)) return error("journey_prerequisite");
+    }
+    if (!record_journey_event(database, player, event))
+        return {{"ok", true}, {"event_reply", "这件事已经记在手札上。"}};
+    if (finishing) growth.outer = std::min(outer_cap, growth.outer + 5);
+    if (event == "show_form") growth.knows_huashan = true;
+    return {{"ok", true}, {"event_reply", finishing ? it->finished : (event == it->start ? it->started : it->checked)}};
+}
+
 bool adjacent(const std::string& from, const std::string& to) {
+    if (is_remote(from) || is_remote(to))
+        return from == to || (from == "market" && is_remote(to)) || (to == "market" && is_remote(from));
+    if (from == "tomb_room" || to == "tomb_room")
+        return from == to || from == "tomb" || to == "tomb";
     return from == to || from == "trail" || to == "trail";
 }
 
@@ -386,6 +526,32 @@ Quest::Quest(const char* path) {
         "FOREIGN KEY(player, request_id) REFERENCES quest_requests(player, request_id));"
         "CREATE INDEX IF NOT EXISTS quest_memory_scope ON quest_memory(player, npc, seq);");
     migrate_growth(handle);
+    if (schema_version(handle) == 1) {
+        execute(handle, "ALTER TABLE quest_growth ADD COLUMN has_sword INTEGER NOT NULL DEFAULT 0;"
+                        "ALTER TABLE quest_growth ADD COLUMN sword_equipped INTEGER NOT NULL DEFAULT 0;"
+                        "ALTER TABLE quest_growth ADD COLUMN knows_jade INTEGER NOT NULL DEFAULT 0;"
+                        "PRAGMA user_version = 2;");
+    }
+    if (schema_version(handle) == 2) {
+        execute(handle, "ALTER TABLE quest_growth ADD COLUMN in_chamber INTEGER NOT NULL DEFAULT 0;"
+                        "PRAGMA user_version = 3;");
+    }
+    if (schema_version(handle) == 3) {
+        execute(handle, "ALTER TABLE quest_players ADD COLUMN display_name TEXT NOT NULL DEFAULT '';"
+                        "ALTER TABLE quest_growth RENAME TO quest_growth_legacy;"
+                        "CREATE TABLE quest_growth (player INTEGER PRIMARY KEY REFERENCES quest_players(id),"
+                        "inner_milli INTEGER NOT NULL CHECK(inner_milli BETWEEN 0 AND 100000),"
+                        "outer_skill INTEGER NOT NULL CHECK(outer_skill BETWEEN 0 AND 100),"
+                        "elixirs INTEGER NOT NULL CHECK(elixirs BETWEEN 0 AND 1), scene TEXT NOT NULL,"
+                        "has_sword INTEGER NOT NULL, sword_equipped INTEGER NOT NULL, knows_jade INTEGER NOT NULL);"
+                        "INSERT INTO quest_growth SELECT player, inner_milli, outer_skill, elixirs,"
+                        "CASE WHEN in_chamber = 1 THEN 'tomb_room' ELSE scene END,"
+                        "has_sword, sword_equipped, knows_jade FROM quest_growth_legacy;"
+                        "DROP TABLE quest_growth_legacy;"
+                        "CREATE TABLE quest_journey (player INTEGER NOT NULL REFERENCES quest_players(id),"
+                        "event TEXT NOT NULL, PRIMARY KEY(player,event)) WITHOUT ROWID;"
+                        "PRAGMA user_version = 4;");
+    }
     schema.commit();
 }
 
@@ -475,9 +641,24 @@ Json Quest::refresh_replayed_growth(Json response, std::int64_t id, std::uint64_
         // A retry acknowledges the recorded action and reports the current player state.
         const auto player = load_player(database_.get(), id);
         if (!player) return error("invalid_session");
+        response["display_name"] = player->display_name;
         response["growth"] = load_growth(database_.get(), id, *player).snapshot(*player, is_meditating(id, connection));
     }
     return response;
+}
+
+Json Quest::dialogue_context(std::int64_t id, const std::string& npc) {
+    if (!valid_npc(npc)) return error("invalid_request");
+    const auto player = load_player(database_.get(), id);
+    if (!player) return error("invalid_session");
+    Json result{{"state", state_reply(*player, false)}, {"history", memory(id, npc)}};
+    const auto region_npc = find_journey_npc(npc);
+    if (region_npc == journey_npcs.end()) return result;
+    if (load_growth(database_.get(), id, *player).scene != region_npc->scene)
+        return error("npc_unavailable");
+    if (!region_npc->witnessed_event.empty() && has_journey_event(database_.get(), id, region_npc->witnessed_event))
+        result["evidence"] = region_npc->evidence;
+    return result;
 }
 
 Json Quest::perform(std::int64_t id, std::uint64_t connection, const std::string& request, const std::string& op,
@@ -532,14 +713,14 @@ Json Quest::perform(std::int64_t id, std::uint64_t connection, const std::string
 
 Json Quest::cultivate(std::int64_t id, std::uint64_t connection, const std::string& request,
                       const std::string& op, const Json& input, RequestControl* control) {
-    const bool has_arg = op == "meditate" || op == "travel";
+    const bool has_arg = op == "meditate" || op == "travel" || op == "set_name" || op == "journey";
     if (input.size() != static_cast<std::size_t>(has_arg) ||
         (op == "meditate" && (!input.contains("enabled") || !input["enabled"].is_boolean()))) {
         return error("invalid_request");
     }
     const auto destination = op == "travel" ? string_field(input, "destination") : std::string{};
     if (op == "travel" && destination != "courtyard" && destination != "trail" &&
-        destination != "tomb" && destination != "market") {
+        destination != "tomb" && destination != "tomb_room" && destination != "market" && !is_remote(destination)) {
         return error("unknown_destination");
     }
 
@@ -549,7 +730,7 @@ Json Quest::cultivate(std::int64_t id, std::uint64_t connection, const std::stri
             return refresh_replayed_growth(std::move(*prior), id, connection);
         }
     }
-    const auto player = load_player(database_.get(), id);
+    auto player = load_player(database_.get(), id);
     if (!player) return error("invalid_session");
     if (!admit(control)) return error("request_timeout");
     auto growth = load_growth(database_.get(), id, *player);
@@ -565,21 +746,45 @@ Json Quest::cultivate(std::int64_t id, std::uint64_t connection, const std::stri
     const auto old = online_training_.find(id);
     const bool active = old != online_training_.end() && now - old->second.updated <= training_lease;
     const bool superseded = active && old->second.connection > connection;
-    if (superseded && (op == "meditate" || op == "travel")) return error("training_in_other_window");
+    if (superseded && op != "growth") return error("training_in_other_window");
     const bool continuous = active && old->second.connection == connection;
     bool sitting = continuous && old->second.meditating;
     const int previous_inner = growth.inner_milli;
     if (continuous) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - old->second.updated);
         growth.inner_milli = std::min(inner_cap, previous_inner + static_cast<int>(elapsed.count()) *
-                                                   (sitting ? 3 : 1));
+                                                   (sitting ? (growth.scene == "tomb_room" ? 5 : 3) : 1));
     }
 
     Json response;
-    if (op == "meditate") {
+    if (op == "set_name") {
+        const auto name = string_field(input, "name");
+        if (!valid_name(name)) response = error("invalid_name");
+        else {
+            Statement rename(database_.get(), "UPDATE quest_players SET display_name = ? WHERE id = ?");
+            rename.bind(1, name);
+            rename.bind(2, id);
+            rename.write();
+            player->display_name = name;
+        }
+    } else if (op == "journey") {
+        response = journey_action(database_.get(), id, growth, string_field(input, "event"));
+    } else if (op == "meditate") {
         const bool enabled = input["enabled"].get<bool>();
-        if (enabled && growth.scene != "courtyard") response = error("courtyard_required");
+        if (enabled && growth.scene != "courtyard" && growth.scene != "tomb_room") response = error("courtyard_required");
         else sitting = enabled;
+    } else if (op == "pickup_sword") {
+        if (growth.scene != "courtyard") response = error("courtyard_required");
+        else growth.has_sword = true;
+    } else if (op == "equip_sword" || op == "unequip_sword") {
+        if (!growth.has_sword) response = error("weapon_missing");
+        else growth.sword_equipped = op == "equip_sword";
+    } else if (op == "study_manual") {
+        if (growth.scene != "tomb_room") response = error("tomb_required");
+        else if (!growth.knows_jade) {
+            growth.knows_jade = true;
+            growth.outer = std::min(outer_cap, growth.outer + 5);
+        }
     } else if (op == "elixir") {
         if (growth.elixirs == 0) response = error("no_elixir");
         else if (growth.inner_milli == inner_cap) response = error("inner_full");
@@ -588,20 +793,19 @@ Json Quest::cultivate(std::int64_t id, std::uint64_t connection, const std::stri
             growth.inner_milli = std::min(inner_cap, growth.inner_milli + elixir_bonus);
         }
     } else if (op == "travel") {
-        if (growth.scene == "courtyard" && destination != "courtyard" && !growth.can_travel(*player)) {
-            response = error("travel_locked");
-        } else if (!adjacent(growth.scene, destination)) {
+        if (!adjacent(growth.scene, destination)) {
             response = error("use_mountain_trail");
         } else {
             growth.scene = destination;
             sitting = false;
         }
     }
-    if (response.is_null()) {
-        response = state_reply(*player, true);
+    if (response.is_null() || response.value("ok", false)) {
+        if (response.is_null()) response = Json::object();
+        response.update(state_reply(*player, true));
         response["growth"] = growth.snapshot(*player, sitting);
     }
-    if (growth.inner_milli != previous_inner || (response.value("ok", false) && (op == "elixir" || op == "travel"))) {
+    if (growth.inner_milli != previous_inner || (response.value("ok", false) && op != "growth")) {
         save_growth(database_.get(), id, growth);
     }
     if (op != "growth") save_request(database_.get(), id, request, op, input, response);
@@ -622,11 +826,12 @@ Json Quest::chat_tool(std::int64_t id, const std::string& request, const Json& i
     if (!admit(control)) return error("request_timeout");
 
     Json tool_result;
-    const char* reply = nullptr;
+    const auto growth = load_growth(database_.get(), id, *player);
+    std::string reply;
     bool provide_permit = false;
     if (tool == "get_training_status") {
         tool_result = state_reply(*player, false);
-        reply = training_reply(*player);
+        reply = "这是你当前的试练进度。";
     } else if (tool != "request_trial_token") {
         tool_result = error("invalid_tool");
         reply = "这件事我办不了。";
@@ -644,9 +849,12 @@ Json Quest::chat_tool(std::int64_t id, const std::string& request, const Json& i
     }
 
     tool_result["stage"] = stages.at(player->stage);
+    const auto guidance = training_guidance(*player, growth);
+    tool_result["guidance"] = guidance;
+    reply += guidance;
     auto response = state_reply(*player, provide_permit);
     response["reply"] = reply;
-    response["degraded"] = true;
+    response["degraded"] = false;
     response["tool_result"] = std::move(tool_result);
     save_chat(database_.get(), id, request, input, response);
     transaction.commit();
@@ -664,33 +872,7 @@ Json Quest::finish_chat(std::int64_t id, const std::string& request, const Json&
     if (degraded == response.end() || !degraded->is_boolean()) return error("invalid_agent_reply");
 
     Transaction transaction(database_.get());
-    if (auto prior = replay(id, request, "chat", input)) {
-        const auto stored_tool = prior->find("tool_result");
-        const auto tool = response.find("tool_result");
-        const bool matching_tool = tool != response.end() && stored_tool != prior->end() &&
-                                   *stored_tool == *tool;
-        if (!matching_tool || *degraded == true || prior->value("degraded", false) == false ||
-            !admit(control)) {
-            return *prior;
-        }
-
-        (*prior)["reply"] = reply;
-        (*prior)["degraded"] = false;
-        Statement update(database_.get(),
-            "UPDATE quest_requests SET response = ? WHERE player = ? AND request_id = ?");
-        update.bind(1, prior->dump());
-        update.bind(2, id);
-        update.bind(3, request);
-        update.write();
-        Statement memory(database_.get(),
-            "UPDATE quest_memory SET assistant = ? WHERE player = ? AND request_id = ?");
-        memory.bind(1, reply);
-        memory.bind(2, id);
-        memory.bind(3, request);
-        memory.write();
-        transaction.commit();
-        return *prior;
-    }
+    if (const auto prior = replay(id, request, "chat", input)) return *prior;
 
     const auto player = load_player(database_.get(), id);
     if (!player) return error("invalid_session");

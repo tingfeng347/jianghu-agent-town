@@ -12,17 +12,23 @@ const RECOVERY_SECONDS := 0.67
 var state := "idle"
 var player_hp := MAX_HP
 var opponent_hp := MAX_HP
+var opponent_max_hp := MAX_HP
+var opponent_damage := 18.0
 var stamina := MAX_STAMINA
 var opponent_phase := "approach"
 var phase_time := 0.0
 var player_cooldown := 0.0
 var guard_time := 0.0
 var dodge_time := 0.0
+var jade_form := false
+var huashan_form := false
 var strike_bonus := 0
 var breath_bonus := 0.0
 
 
-func start() -> void:
+func start(health := MAX_HP, damage := 18.0) -> void:
+	opponent_max_hp = health
+	opponent_damage = damage
 	reset("active")
 
 
@@ -33,7 +39,7 @@ func leave() -> void:
 func reset(next_state: String) -> void:
 	state = next_state
 	player_hp = MAX_HP
-	opponent_hp = MAX_HP
+	opponent_hp = opponent_max_hp
 	stamina = MAX_STAMINA
 	opponent_phase = "approach"
 	phase_time = 0.0
@@ -95,8 +101,17 @@ func issue_action(action: String, distance: float) -> String:
 			if distance > PLAYER_REACH:
 				return "miss"
 			var damage := 30.0 if opponent_phase == "recover" else 22.0
+			var hit := "hit"
+			if jade_form and stamina >= 4.0:
+				stamina -= 4.0
+				damage += 8.0
+				hit = "jade_hit"
+			elif huashan_form and stamina >= 4.0:
+				stamina -= 4.0
+				damage += 6.0
+				hit = "huashan_hit"
 			opponent_hp = maxf(0.0, opponent_hp - damage - strike_bonus)
-			return "hit"
+			return hit
 		"guard":
 			if not spend(12.0, 0.40):
 				return "tired"
@@ -124,7 +139,7 @@ func take_opponent_hit(distance: float) -> String:
 	if dodge_time > 0:
 		return "evaded"
 	var defended := guard_time > 0
-	player_hp = maxf(0.0, player_hp - (4.0 if defended else 18.0))
+	player_hp = maxf(0.0, player_hp - (4.0 if defended else opponent_damage))
 	if player_hp <= 0:
 		state = "lost"
 		return "lost"

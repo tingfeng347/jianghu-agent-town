@@ -6,6 +6,7 @@ signal match_changed
 signal meditation_interrupted
 
 const Actor = preload("res://courtyard_actor.gd")
+const Journeys = preload("res://journeys.gd")
 const TrailArt = preload("res://trail_art.gd")
 const Sparring = preload("res://sparring.gd")
 const ART := "res://art/quanzhen-courtyard.png"
@@ -16,12 +17,20 @@ const STUDENT := Vector2(745, 368)
 const DUEL_ENTRY := Vector2(641, 430)
 const SENIOR := Vector2(522, 334)
 const ROUTE_POINTS := {
-	"courtyard": {"gate_out": Vector2(500, 558)},
+	"courtyard": {"sword_rack": Vector2(612, 368), "gate_out": Vector2(500, 558)},
 	"trail": {"gate_in": Vector2(500, 207), "tomb_path": Vector2(173, 452), "market_path": Vector2(847, 422)},
-	"tomb": {"return_path": Vector2(296, 521)},
-	"market": {"return_path": Vector2(212, 511)}
+	"tomb_room": {"leave_chamber": Vector2(300, 520)},
+	"tomb": {"enter_chamber": Vector2(565, 391), "return_path": Vector2(296, 521)},
+	"market": {"return_path": Journeys.MARKET_RETURN}
 }
-const ROUTE_TITLES := {"gate_out": "出全真山门", "gate_in": "回全真教内院",
+const MARKET_EXIT_TITLES := {
+	"return_path": "← 回终南山",
+	"huashan": "↖ 华山驿道",
+	"jueqing_valley": "↑ 绝情谷山路",
+	"xiangyang": "↓ 襄阳官道",
+	"peach_island": "↘ 桃花岛渡口",
+}
+const ROUTE_TITLES := {"sword_rack": "全真兵器架", "enter_chamber": "推开石门", "leave_chamber": "出石室", "gate_out": "出全真山门", "gate_in": "回全真教内院",
 	"tomb_path": "← 古墓山径", "market_path": "下山市街 →", "return_path": "返回山门外"}
 const STREET_WALKERS := [
 	[Vector2(175, 409), Vector2(602, 449), 0.10],
@@ -58,6 +67,15 @@ var trail_art: Sprite2D
 var scene_walls := {}
 var route_layers := {}
 var street_walkers: Array[CharacterBody2D] = []
+const WHEEL_ENTRY := Vector2(861, 398)
+var wheel_master: CharacterBody2D
+var rival: CharacterBody2D
+var wheel_warning := 0.0
+var market_roll := RandomNumberGenerator.new()
+var huashan_visits := 0
+var huashan_demo := 0.0
+var journey_people := {}
+var route_points := {}
 var street_time := 0.0
 var arena: Line2D
 var cue: Label
@@ -118,7 +136,7 @@ func _ready() -> void:
 	actors = Node2D.new()
 	actors.y_sort_enabled = true
 	world.add_child(actors)
-	player = add_actor("player", ENTRY, "你")
+	player = add_actor("player", ENTRY, "杨过")
 	instructor = add_actor("instructor", TEACHER, "师父 · 全真教习")
 	disciple = add_actor("disciple", STUDENT, "明远师兄 · 陪练")
 	senior = add_actor("senior", SENIOR, "清和师兄 · 教剑")
@@ -131,11 +149,41 @@ func _ready() -> void:
 		walker.visual_scale = 0.78 + float(i % 3) * 0.07
 		walker.hide()
 		street_walkers.append(walker)
-	for area in ROUTE_POINTS:
+	wheel_master = add_actor("wheel_master", WHEEL_ENTRY, "金轮法王")
+	set_actor_location(wheel_master, WHEEL_ENTRY, false)
+	rival = disciple
+	for npc in Journeys.PEOPLE:
+		var person: Array = Journeys.PEOPLE[npc]
+		var actor := add_actor("visitor" if npc in ["ouyang", "guzhu", "merchant"] else "senior", person[2], person[0])
+		set_actor_location(actor, person[2], false)
+		actor.collision_layer = 0
+		actor.collision_mask = 0
+		journey_people[npc] = actor
+	route_points = ROUTE_POINTS.duplicate(true)
+	for place in Journeys.PLACES:
+		route_points["market"][place] = Journeys.MARKET_ROUTES[place]
+		route_points[place] = {"return_market": Journeys.RETURN_POINT}
+	for event in Journeys.LANDMARKS:
+		var landmark: Array = Journeys.LANDMARKS[event]
+		route_points[landmark[0]][event] = landmark[1]
+	for area in route_points:
 		var layer := Node2D.new()
 		world.add_child(layer)
-		for role in ROUTE_POINTS[area]:
-			add_marker(layer, ROUTE_POINTS[area][role], ROUTE_TITLES[role])
+		for role in route_points[area]:
+			add_marker(layer, route_points[area][role], marker_title(area, role))
+		if area == "courtyard":
+			var rack: Vector2 = route_points[area]["sword_rack"]
+			for offset in [-18, 0, 18]:
+				var blade := Line2D.new()
+				blade.width = 4
+				blade.default_color = Color("#cfaa74")
+				blade.points = PackedVector2Array([rack + Vector2(offset, -45), rack + Vector2(offset + 5, -10)])
+				layer.add_child(blade)
+				var hilt := Line2D.new()
+				hilt.width = 3
+				hilt.default_color = Color("#614333")
+				hilt.points = PackedVector2Array([rack + Vector2(offset - 6, -37), rack + Vector2(offset + 7, -38)])
+				layer.add_child(hilt)
 		layer.visible = scene == area
 		route_layers[area] = layer
 	cue = Label.new()
@@ -206,6 +254,16 @@ func add_actor(role: String, at: Vector2, title: String) -> CharacterBody2D:
 	return body
 
 
+func marker_title(area: String, role: String) -> String:
+	if area == "market" and MARKET_EXIT_TITLES.has(role):
+		return MARKET_EXIT_TITLES[role]
+	if Journeys.LANDMARKS.has(role):
+		return Journeys.LANDMARKS[role][2]
+	if Journeys.PLACES.has(role):
+		return Journeys.PLACES[role][1]
+	return ROUTE_TITLES.get(role, "回市集")
+
+
 func add_marker(parent: Node2D, at: Vector2, title: String) -> Label:
 	var tag := Label.new()
 	tag.text = title
@@ -257,6 +315,8 @@ func show_scene(destination: String) -> void:
 	if destination == scene:
 		return
 	var origin := scene
+	discard_duel_visuals()
+	rival = disciple
 	route_layers[origin].hide()
 	scene = destination
 	var home := scene == "courtyard"
@@ -270,11 +330,30 @@ func show_scene(destination: String) -> void:
 	set_actor_location(instructor, TEACHER, home)
 	set_actor_location(disciple, STUDENT, home)
 	set_actor_location(senior, SENIOR, home)
-	set_actor_location(visitor, Vector2(585, 386) if scene == "tomb" else Vector2(737, 392),
-		scene in ["tomb", "market"])
-	visitor.get_node("Title").text = "古墓守门人" if scene == "tomb" else "茶铺掌柜"
+	set_actor_location(visitor, Vector2(585, 386) if scene == "tomb_room" else Vector2(737, 392),
+		scene in ["tomb_room", "market"])
+	visitor.role = "longnu" if scene == "tomb_room" else "visitor"
+	visitor.get_node("Title").text = "小龙女" if scene == "tomb_room" else "茶铺掌柜"
+	huashan_demo = 0.0
+	var summit_encounter := 0
+	if scene == "huashan":
+		huashan_visits += 1
+		if huashan_visits > 1:
+			summit_encounter = market_roll.randi_range(0, 2)
+	for npc in journey_people:
+		var person: Array = Journeys.PEOPLE[npc]
+		var visible_here: bool = scene == person[1]
+		if scene == "huashan":
+			visible_here = visible_here and not (npc == "ouyang" and summit_encounter == 1) \
+				and not (npc == "hong" and summit_encounter == 2)
+		set_actor_location(journey_people[npc], person[2], visible_here)
+		journey_people[npc].action = "idle"
+	set_actor_location(wheel_master, WHEEL_ENTRY, scene == "market" and market_roll.randi_range(1, 12) == 1)
+	wheel_warning = 0
 	for walker in street_walkers:
 		walker.visible = scene == "market"
+		if scene == "market":
+			walker.role = ["visitor", "senior", "disciple"][market_roll.randi_range(0, 2)]
 	route_layers[scene].show()
 	player.position = spawn_at(origin)
 	player.facing = Vector2.UP if scene != "trail" or origin != "courtyard" else Vector2.DOWN
@@ -294,9 +373,9 @@ func spawn_at(origin: String) -> Vector2:
 				"market": return Vector2(757, 456)
 				_: return Vector2(500, 286)
 		"market":
-			return Vector2(261, 530)
+			return Journeys.MARKET_ARRIVALS.get(origin, Vector2(209, 518))
 		_:
-			return Vector2(446, 511)
+			return Vector2(305, 528) if Journeys.PLACES.has(scene) else Vector2(446, 511)
 
 
 func update_street(delta: float) -> void:
@@ -339,11 +418,39 @@ func _input(event: InputEvent) -> void:
 			return
 
 
+func show_huashan_demo() -> void:
+	if scene == "huashan":
+		huashan_demo = 3.0
+
+
 func _physics_process(delta: float) -> void:
 	if player == null:
 		return
 	if scene == "market":
 		update_street(delta)
+		if wheel_master.visible and duel.state == "idle":
+			if player.position.distance_to(wheel_master.position) < 118:
+				if wheel_warning == 0:
+					wheel_warning = 1.25
+					cue.position = wheel_master.position + Vector2(-62, -91)
+					cue.text = "五轮相鸣 · 速避"
+					cue.show()
+				wheel_warning -= delta
+				if wheel_warning <= 0:
+					cue.hide()
+					rival = wheel_master
+					duel.start(175.0, 32.0)
+					match_changed.emit()
+			else:
+				wheel_warning = 0
+				cue.hide()
+	if huashan_demo > 0:
+		huashan_demo = maxf(0, huashan_demo - delta)
+		for npc in ["hong", "ouyang"]:
+			var actor: CharacterBody2D = journey_people[npc]
+			actor.facing = Vector2.RIGHT if npc == "hong" else Vector2.LEFT
+			var step := int(huashan_demo * 4) % 4
+			actor.action = "strike" if step == (1 if npc == "hong" else 3) else "idle"
 	var direction := Vector2.ZERO
 	if not input_blocked:
 		direction = Input.get_vector("walk_left", "walk_right", "walk_up", "walk_down")
@@ -372,11 +479,14 @@ func move_actor(body: CharacterBody2D, speed: Vector2) -> void:
 func update_nearby() -> void:
 	var role := ""
 	if duel.state != "active":
-		var spots: Dictionary = ROUTE_POINTS[scene].duplicate()
+		var spots: Dictionary = route_points[scene].duplicate()
 		if scene == "courtyard":
 			spots.merge({"instructor": instructor.position, "disciple": disciple.position, "senior": senior.position})
 		elif visitor.visible:
 			spots["visitor"] = visitor.position
+		for npc in journey_people:
+			if journey_people[npc].visible:
+				spots[npc] = journey_people[npc].position
 		var distance := RADIUS
 		for at in spots:
 			var gap: float = player.position.distance_to(spots[at])
@@ -393,6 +503,7 @@ func update_nearby() -> void:
 
 
 func start_duel() -> void:
+	rival = disciple
 	player.position = DUEL_ENTRY
 	disciple.position = STUDENT
 	duel.start()
@@ -406,15 +517,19 @@ func start_duel() -> void:
 func leave_duel() -> void:
 	duel.leave()
 	discard_duel_visuals()
-	disciple.position = STUDENT
+	if rival == wheel_master:
+		set_actor_location(wheel_master, WHEEL_ENTRY, false)
+		rival = disciple
+	else:
+		disciple.position = STUDENT
 	update_nearby()
 	match_changed.emit()
 
 
 func discard_duel_visuals() -> void:
 	player.action = "idle"
-	disciple.action = "idle"
-	disciple.moving = false
+	rival.action = "idle"
+	rival.moving = false
 	cue.hide()
 	arena.hide()
 	action_pending = ""
@@ -423,11 +538,11 @@ func discard_duel_visuals() -> void:
 func step_duel(delta: float, direction: Vector2) -> void:
 	var action := action_pending
 	action_pending = ""
-	var update: Dictionary = duel.step(delta, player.position, disciple.position, action)
+	var update: Dictionary = duel.step(delta, player.position, rival.position, action)
 	var event: String = update.get("event", "")
-	if event in ["hit", "miss", "guard", "dodge"] and duel.state == "active":
+	if event in ["hit", "jade_hit", "huashan_hit", "miss", "guard", "dodge"] and duel.state == "active":
 		action_flash = 0.17
-		player.action = action
+		player.action = {"jade_hit": "jade_strike", "huashan_hit": "huashan_strike"}.get(event, action)
 	action_flash = maxf(0.0, action_flash - delta)
 	if action_flash == 0:
 		player.action = "idle"
@@ -436,12 +551,12 @@ func step_duel(delta: float, direction: Vector2) -> void:
 		move_actor(player, dash * SPEED * 1.65)
 	else:
 		move_actor(player, direction * SPEED * (0.62 if duel.guard_time > 0 else 1.0))
-	move_actor(disciple, update.get("opponent_velocity", Vector2.ZERO))
-	disciple.facing = disciple.position.direction_to(player.position)
-	disciple.action = "strike" if duel.opponent_phase == "windup" else "idle"
+	move_actor(rival, update.get("opponent_velocity", Vector2.ZERO))
+	rival.facing = rival.position.direction_to(player.position)
+	rival.action = "strike" if duel.opponent_phase == "windup" else "idle"
 	cue.visible = duel.opponent_phase == "windup"
-	cue.position = disciple.position + Vector2(-36, -91)
-	cue.text = "对手蓄势"
+	cue.position = rival.position + Vector2(-36, -91)
+	cue.text = "龙象般若功" if rival == wheel_master else "对手蓄势"
 	event_time = maxf(0.0, event_time - delta)
 	if event_time <= 0:
 		event_text = ""
