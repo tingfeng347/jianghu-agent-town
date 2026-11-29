@@ -29,7 +29,7 @@
 | `client/` | `main.gd` 负责地图、对话和任务手札。 `game_connection.gd` 实现 TCP 长度帧和档案重连 |
 | `server/` | `src/reactor_core.cpp` 按帧收发并控制连接，`src/reactor.cpp` 和 `src/reactor_portable.cpp` 分别接入 epoll 和 Boost.Asio，`src/main.cpp` 调度请求，`src/quest.cpp` 负责 SQLite 任务与记忆 |
 | `agent/` | `rpc_server.py` 提供 gRPC Mock 和模型模式。`framing.py` 提供游戏 TCP 测试工具的帧读写 |
-| `scripts/` | 保留已有的自动化验证工具。日常启动使用 [README](../README.md#本地运行) 中的命令。`smoke-upstream.py` 独立验证原版 |
+| `scripts/` | 保留已有的自动化验证工具。日常启动使用 [README](../README.md#本地运行) 中的命令 |
 | `.tours/` | CodeTour 以源文件锚点串起两条请求链路。可以按文件顺序阅读 |
 
 C++ 后端使用有界队列、SQLite 事务和跨语言 gRPC。Linux 默认使用 LT epoll，Windows 和 macOS 使用 Boost.Asio。Godot 支持全真教内院探索、对话、试练、请帖与切磋。协议、全部验收范围和可选真实模型模式见 [后端接口与验收](backend.md)。

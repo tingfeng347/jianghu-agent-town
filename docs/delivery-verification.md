@@ -30,14 +30,4 @@
 
 ## 复现
 
-在项目根目录使用现有 WSL 工具链构建。PowerShell 的两次独立调用将分别启动和关闭 Godot 与后台服务，同时复用本次隔离测试凭证和数据库。
-
-```powershell
-wsl.exe -d Ubuntu-22.04 --exec bash scripts/build-local.sh
-$id = [guid]::NewGuid().ToString('N')
-pwsh -NoProfile -File .\scripts\run-local.ps1 -QuestSmoke -TestRunId $id
-pwsh -NoProfile -File .\scripts\run-local.ps1 -QuestResume -TestRunId $id
-pwsh -NoProfile -File .\scripts\run-local.ps1 -Headless
-```
-
-新版界面记录见 [院内试玩](quanzhen-play.md)。启动日志在 `.local/logs/`。常规构建和检查器构建的 CTest 日志分别在 `build/server/Testing/Temporary/` 和 `build/asan/Testing/Temporary/`。
+当前发布版使用 [README 启动入口](../README.md#本地运行)。`python -m jianghu --verify` 会创建隔离档案、验证端到端流程并自动清理。本文的验收结论对应本文所记的历史版本。

@@ -111,7 +111,13 @@ func _ready() -> void:
 	var training_smoke := false
 	var journey_smoke := false
 	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--probe="):
+		if arg.begins_with("--port="):
+			var port := arg.trim_prefix("--port=").to_int()
+			if port >= 1 and port <= 65535:
+				connection.port = port
+		elif arg.begins_with("--profile="):
+			profile_path = arg.trim_prefix("--profile=")
+		elif arg.begins_with("--probe="):
 			connection.port = arg.trim_prefix("--probe=").to_int()
 			probe = true
 		elif arg.begins_with("--quest-smoke="):

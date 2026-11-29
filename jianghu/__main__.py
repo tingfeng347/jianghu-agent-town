@@ -1,0 +1,191 @@
+"""Build and launch Zhongnan from a source checkout."""
+import argparse
+from contextlib import ExitStack, contextmanager
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from scripts.smoke import ROOT, choose_port, read_agent_port, request, running, wait_for_game
+
+
+def executable(name, configured, candidates=()):
+    if configured:
+        path = Path(configured).expanduser().resolve()
+        if path.is_file():
+            return str(path)
+        raise RuntimeError(f"找不到 {name}：{path}")
+    found = shutil.which(name)
+    if found:
+        return found
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError(f"找不到 {name}。请参考 README 安装原生依赖。")
+
+
+def python_runtime(cache, override, env):
+    if override:
+        return executable("Python", override)
+    environment = cache / "venv"
+    interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not interpreter.is_file():
+        subprocess.run([sys.executable, "-m", "venv", environment], env=env, check=True)
+    requirements = ROOT / "agent/requirements-portable.txt"
+    fingerprint = hashlib.sha256(requirements.read_bytes()).hexdigest()
+    stamp = environment / "jianghu-requirements.sha256"
+    if not stamp.exists() or stamp.read_text().strip() != fingerprint:
+        subprocess.run([interpreter, "-m", "pip", "install", "--no-cache-dir", "-r", requirements],
+                       env=env, check=True)
+        stamp.write_text(fingerprint + "\n")
+    return str(interpreter)
+
+
+def build_server(build, interpreter, prefix, env):
+    cmake = executable("cmake", None, [ROOT / ".local/cmake/cmake/data/bin/cmake"])
+    configuration = [
+        cmake, "-S", str(ROOT / "server"), "-B", str(build),
+        "-DCMAKE_BUILD_TYPE=Release", "-DZHONGNAN_USE_BUNDLED_RPC=OFF",
+        "-DZHONGNAN_RPC_PYTHON_DIR=" + str(build / "rpc-python"),
+        "-DPython3_EXECUTABLE=" + interpreter,
+    ]
+    if prefix:
+        configuration.append("-DCMAKE_PREFIX_PATH=" + str(prefix))
+    if os.name == "nt":
+        ninja = shutil.which("ninja", path=env["PATH"])
+        compiler = shutil.which("g++", path=env["PATH"])
+        if not ninja or not compiler:
+            raise RuntimeError("Windows 构建需要 MSYS2 UCRT64 的 g++ 和 ninja，请将它们加入 PATH。")
+        configuration += ["-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + ninja,
+                          "-DCMAKE_CXX_COMPILER=" + compiler]
+    subprocess.run(configuration, env=env, check=True)
+    subprocess.run([cmake, "--build", build, "--parallel", "2"], env=env, check=True)
+
+
+@contextmanager
+def profile_lock(folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / name).open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError(f"目录正在使用：{folder}") from error
+        yield
+
+
+def ready(port):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        try:
+            if request(port, "launcher-readiness").get("ok"):
+                return
+        except (OSError, ValueError, EOFError):
+            pass
+        time.sleep(0.2)
+    raise RuntimeError("C++ 服务和离线 Agent 未通过就绪检查。")
+
+
+def play(godot, build, interpreter, cache, save_dir, env, verify):
+    binary_name = "zhongnan_server.exe" if os.name == "nt" else "zhongnan_server"
+    server = build / binary_name
+    generated = build / "rpc-python"
+    if not server.is_file() or not (generated / "agent_pb2.py").is_file():
+        raise RuntimeError("构建目录缺少可执行文件或 RPC 模块。请先运行构建。")
+    agent_env = env | {"PYTHONPATH": os.pathsep.join(filter(None, (str(generated), env.get("PYTHONPATH"))))}
+    with ExitStack() as stack:
+        if verify:
+            save_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache)))
+        stack.enter_context(profile_lock(save_dir, "play.lock"))
+        agent = stack.enter_context(running(
+            [interpreter, "-B", ROOT / "agent/rpc_server.py", "--mode", "mock", "--port", "0"], env=agent_env))
+        agent_port = read_agent_port(agent)
+        game_port = choose_port()
+        game = stack.enter_context(running(
+            [server, str(game_port), str(agent_port), save_dir / "world.sqlite3"], env=env))
+        wait_for_game(game, game_port)
+        ready(game_port)
+        command = [godot, "--path", str(ROOT / "client")]
+        if verify:
+            command += ["--headless", "--max-fps", "120", "--", f"--journey-smoke={game_port}"]
+        else:
+            command += ["--", f"--port={game_port}"]
+        command.append("--profile=" + str(save_dir / "guest.token"))
+        print("游戏与离线 Agent 已就绪。", flush=True)
+        if verify:
+            result = subprocess.run(command, env=env, timeout=120, capture_output=True)
+            sys.stdout.buffer.write(result.stdout)
+            if result.returncode or b"PASS:" not in result.stdout or b"SCRIPT ERROR:" in result.stderr:
+                raise RuntimeError(result.stderr.decode("utf-8", errors="replace") or "Godot 未完成验收。")
+        else:
+            with subprocess.Popen(command, env=env) as client:
+                try:
+                    while client.poll() is None:
+                        if agent.poll() is not None or game.poll() is not None:
+                            raise RuntimeError("游戏服务意外退出。")
+                        time.sleep(0.2)
+                    if client.returncode:
+                        raise RuntimeError(f"Godot 退出码为 {client.returncode}。")
+                finally:
+                    if client.poll() is None:
+                        client.terminate()
+                        try:
+                            client.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            client.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="构建并启动终南山试玩版")
+    parser.add_argument("--godot", help="已安装的 Godot 4.5.1 可执行文件")
+    parser.add_argument("--prefix", type=Path, help="依赖安装前缀，例如 MSYS2 的 ucrt64")
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build/play")
+    parser.add_argument("--runtime-python", help="复用已装好 requirements-portable.txt 的 Python")
+    parser.add_argument("--save-dir", type=Path, default=ROOT / ".local/play/save")
+    parser.add_argument("--skip-build", action="store_true", help="复用前次构建")
+    parser.add_argument("--verify", action="store_true", help="临时存档跑端到端验收，退出后自动清理")
+    options = parser.parse_args()
+    cache = ROOT / ".local/play"
+    temporary = cache / "temp"
+    temporary.mkdir(parents=True, exist_ok=True)
+    godot = executable("godot", options.godot,
+                       [Path("/Applications/Godot.app/Contents/MacOS/Godot"),
+                        *sorted((ROOT / ".local/godot-4.5.1").glob("*console.exe"))])
+    env = os.environ.copy()
+    env.update(TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary))
+    prefix = options.prefix.resolve() if options.prefix else None
+    if prefix:
+        env["PATH"] = str(prefix / "bin") + os.pathsep + env.get("PATH", "")
+    if os.name == "nt":
+        appdata = cache / "godot"
+        appdata.mkdir(exist_ok=True)
+        env.update(APPDATA=str(appdata), LOCALAPPDATA=str(appdata))
+    build = options.build_dir.resolve()
+    with profile_lock(cache, "build.lock"):
+        interpreter = python_runtime(cache, options.runtime_python, env)
+        if not options.skip_build:
+            build_server(build, interpreter, prefix, env)
+        imported = subprocess.run([godot, "--headless", "--path", ROOT / "client", "--editor", "--import"],
+                                  env=env, capture_output=True, timeout=120)
+        if imported.returncode or b"SCRIPT ERROR:" in imported.stderr:
+            raise RuntimeError(imported.stderr.decode("utf-8", errors="replace") or "Godot 素材导入失败。")
+    play(godot, build, interpreter, cache, options.save_dir.resolve(), env, options.verify)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"启动失败：{error}", file=sys.stderr)
+        raise SystemExit(1) from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
