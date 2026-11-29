@@ -2,7 +2,7 @@
 
 从全真教内院起步的 2D 武侠原型。玩家穿越成断臂前的杨过，可以在行旅手札填写或修改江湖化名，可随师父和师兄学重阳剑法，也可直接走出山门，沿驿道前往活死人墓或山下市街，也可从市集探访华山、绝情谷、襄阳和桃花岛。Godot 负责行走与切磋，C++ 服务端维护成长、出山和档案，Python Agent 负责当地人物对话、个别见闻和工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
 
-[本地运行](#本地运行) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [验收与复现](#验收与复现)
+[本地运行](#本地运行) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [存档与验收](#存档与验收)
 
 ## 试玩流程
 
@@ -98,144 +98,53 @@ Godot ── TCP 长度帧 ── C++17 Reactor
 
 ## 本地运行
 
-Agent、C++ 服务端、Godot 各占一个终端。三个终端都从仓库根目录启动，按顺序执行。Agent 使用 17861，游戏服务使用 17860，均绑定本机回环地址。默认使用离线 Mock，进度保存在 `build/local.sqlite3`，退出时先关客户端，再在两个服务终端按 Ctrl+C。
+下载安装到你选择的盘符或目录。在 Windows、macOS、Linux 的图形桌面准备一次原生依赖后，从解压后的项目根目录运行：
 
-准备 Godot 4.5.1 标准版和 Python 3.10 以上版本，推荐 Python 3.12。Linux 桌面需要可用的中文字体，例如 Noto CJK。以下命令中的 `godot` 指已加入 PATH 的 Godot 可执行文件，也可以写完整路径。macOS 应用包内的可执行文件通常是 `/Applications/Godot.app/Contents/MacOS/Godot`。初次运行时，按对应平台的命令导入素材。 [Godot 4.5.1 下载](https://godotengine.org/download/archive/4.5.1-stable/)
+```sh
+python -m jianghu
+```
 
-如果此前用 Windows 默认用户数据目录保存了档案，请在首次运行下文的 Windows 客户端命令前迁移凭证。先关闭游戏，在资源管理器中打开 `%APPDATA%\Godot\app_userdata\终南山·古墓试帖`。如果项目下的 `.local/godot-appdata/Godot/app_userdata/终南山·古墓试帖/` 缺少 `guest.token`，创建该目录并从旧位置复制该文件，保留原件。启动服务时继续使用原 SQLite 数据库。`guest.token` 是本地档案凭证，请留在本机。
+如果系统把 Python 3 命名为 `python3`，用 `python3 -m jianghu`。首次运行需要网络下载 Python 依赖，会在项目内建立 Python 环境、安装锁定的 RPC 依赖、构建 C++、导入 Godot 素材，然后打开游戏。退出窗口会收起两个服务。后续可以加 `--skip-build` 复用构建。
 
-### Windows 原生
+### 首次准备
 
-使用 MSYS2 UCRT64 的 GCC、Ninja、Boost、gRPC、Protobuf、SQLite 和 nlohmann/json。依赖安装在所选 MSYS2 目录内。本机已有项目内依赖，可以直接复用。如果在新机器搭建，在 UCRT64 终端按需安装。 [MSYS2 UCRT64 gRPC 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-grpc)
+- 安装 Python 3.10–3.13 和 [Godot 4.5.1 标准版](https://godotengine.org/download/archive/4.5.1-stable/)。Godot 可以直接解压到项目所在盘。将 `godot` 加入 PATH，或启动时传 `--godot <完整路径>`。macOS 安装在默认应用目录时可自动找到。
+- **Windows** 使用 MSYS2 UCRT64 的 GCC、CMake、Ninja 与 C++ 依赖。安装 MSYS2 时可选用 D 盘等非系统盘。在 UCRT64 终端安装下列软件包，再把该 UCRT64 的 `bin` 加入启动终端 PATH。依赖装在单独前缀时加 `--prefix <前缀路径>`。[MSYS2 UCRT64 gRPC 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-grpc)
+- **Linux** 安装 C++ 原生依赖和中文字体。下面示例适用于 Ubuntu 24.04。[Ubuntu gRPC 软件包](https://packages.ubuntu.com/en/source/jammy/grpc)
+- **macOS** 使用 Xcode Command Line Tools、Homebrew 和适合本机架构的 Godot。用 `python3.12 -m jianghu` 启动。非默认 Homebrew 前缀可用 `--prefix` 指定。[Homebrew gRPC 软件包](https://formulae.brew.sh/formula/grpc)
+
+<details>
+<summary>各平台依赖安装命令</summary>
+
+Windows 的 MSYS2 UCRT64 终端：
 
 ```bash
 pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,boost,grpc,protobuf,sqlite,nlohmann-json}
 ```
 
-在 PowerShell 构建。把 `D:\msys64\ucrt64` 替换成实际 UCRT64 前缀。
-
-```powershell
-$ucrt = 'D:\msys64\ucrt64'
-$env:Path = "$ucrt\bin;$env:Path"
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --no-cache-dir -r agent/requirements-portable.txt
-cmake -S server -B build/windows-native -G Ninja "-DCMAKE_CXX_COMPILER=$ucrt/bin/g++.exe" "-DCMAKE_PREFIX_PATH=$ucrt" "-DPython3_EXECUTABLE=$PWD/.venv/Scripts/python.exe" -DCMAKE_BUILD_TYPE=Release
-cmake --build build/windows-native --parallel
-ctest --test-dir build/windows-native --output-on-failure
-```
-
-Windows MinGW 构建会把服务所需 DLL 复制到可执行文件旁。移动服务时请保留同目录的 DLL。
-
-构建后执行以下三组命令，分别启动离线 Agent、游戏服务和客户端。
-
-```powershell
-$env:PYTHONPATH = "$PWD/build/windows-native/rpc-python"
-.\.venv\Scripts\python.exe -B agent/rpc_server.py --mode mock --port 17861
-```
-
-```powershell
-$ucrt = 'D:\msys64\ucrt64'
-$env:Path = "$ucrt\bin;$env:Path"
-.\build\windows-native\zhongnan_server.exe 17860 17861 build/local.sqlite3
-```
-
-```powershell
-$env:APPDATA = "$PWD/.local/godot-appdata"
-$env:LOCALAPPDATA = $env:APPDATA
-$env:TEMP = "$PWD/.local/temp"
-$env:TMP = $env:TEMP
-New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
-# 首次检出时取消下一行的注释，先导入素材。
-# godot --headless --path client --editor --import
-godot --path client
-```
-
-Windows 客户端的用户数据与临时文件放在项目的 `.local/` 下。环境变量只影响当前终端及其启动的进程。
-
-### Linux 和 macOS
-
-Linux 默认使用 epoll，macOS 使用 Boost.Asio。以下两组依赖安装命令供新环境选用，会修改本机包管理器的安装目录。已有编译环境可以从构建开始。
-
-Ubuntu 安装依赖。 [Ubuntu gRPC 软件包](https://packages.ubuntu.com/en/source/jammy/grpc)
+Ubuntu：
 
 ```bash
 sudo apt install build-essential cmake pkg-config python3-venv libsqlite3-dev \
-  nlohmann-json3-dev libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
+  nlohmann-json3-dev libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc fonts-noto-cjk
 ```
 
-macOS 使用已有的 Xcode Command Line Tools 和 Homebrew。 [Homebrew gRPC 软件包](https://formulae.brew.sh/formula/grpc)
+macOS：
 
 ```bash
-brew install cmake python boost grpc protobuf nlohmann-json
+brew install cmake python@3.12 boost grpc protobuf nlohmann-json
 ```
 
-构建和验收的命令通用。使用非默认 Homebrew 前缀时，将其传给 CMake 的 `-DCMAKE_PREFIX_PATH`。
+</details>
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install --no-cache-dir -r agent/requirements-portable.txt
-cmake -S server -B build/native -DCMAKE_BUILD_TYPE=Release \
-  -DZHONGNAN_USE_BUNDLED_RPC=OFF "-DPython3_EXECUTABLE=$PWD/.venv/bin/python"
-cmake --build build/native --parallel
-ctest --test-dir build/native --output-on-failure
-```
+### 存档与验收
 
-构建后分别运行。
+- 推荐从[本仓库 Releases](https://github.com/yuexihuanchen/jianghu-agent-town/releases) 下载 ZIP，再在原目录保留 `.local/play/save/`。目录中配套保存 `guest.token` 和 `world.sqlite3`，迁移时请一并复制。旧版档案可以复制到另一个目录，数据库改名为 `world.sqlite3`，使用 `--save-dir <目录>` 打开。
+- 游戏和离线 Agent 每次只监听本机回环地址，端口自动选择。试玩使用离线 Agent；开发者可按[后端说明](docs/backend.md)配置真实模型。
+- `python -m jianghu --verify` 用临时档案进行连通性、取名、远行、对话、奖励和战斗验收。服务端测试可运行 `ctest --test-dir build/play --output-on-failure`。
+- 更新前备份存档目录。回到旧源码版本时使用与旧版本配套的备份，避免让旧程序打开新版本迁移过的数据库。
 
-```bash
-PYTHONPATH="$PWD/build/native/rpc-python" .venv/bin/python -B agent/rpc_server.py --mode mock --port 17861
-```
-
-```bash
-./build/native/zhongnan_server 17860 17861 build/local.sqlite3
-```
-
-```bash
-# 首次检出时取消下一行的注释，先导入素材。
-# godot --headless --path client --editor --import
-godot --path client
-```
-
-### 复用本机已有的 WSL 构建
-
-已有 `.local/grpc/` 和 `build/server/` 时，分别在两个 WSL 终端启动服务，再在 Windows PowerShell 打开 Godot。
-
-```bash
-LD_LIBRARY_PATH="$PWD/.local/grpc/usr/lib/x86_64-linux-gnu" \
-PYTHONPATH="$PWD/build/rpc-python:$PWD/.local/grpc-wheel:$PWD/.local/grpc/usr/lib/python3/dist-packages" \
-python3 -B agent/rpc_server.py --mode mock --port 17861
-```
-
-```bash
-LD_LIBRARY_PATH="$PWD/.local/grpc/usr/lib/x86_64-linux-gnu" \
-./build/server/zhongnan_server 17860 17861 build/local.sqlite3
-```
-
-```powershell
-$env:APPDATA = "$PWD/.local/godot-appdata"
-$env:LOCALAPPDATA = $env:APPDATA
-$env:TEMP = "$PWD/.local/temp"
-$env:TMP = $env:TEMP
-New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:TEMP | Out-Null
-# 首次检出时取消下一行的注释，先导入素材。
-# .\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --headless --path client --editor --import
-.\.local\godot-4.5.1\Godot_v4.5.1-stable_win64_console.exe --path client
-```
-
-## 验收与复现
-
-CTest 覆盖任务、养成、双窗口连接、场景往返、并发、断线、超时、Agent 恢复和停机排空。Windows 用 UCRT64 原生构建，WSL 默认用 epoll。Linux 可在独立的构建目录加 `-DZHONGNAN_USE_PORTABLE_REACTOR=ON` 来验证同一套 Asio 接入层。Windows 原生、WSL epoll 和 WSL Asio 均通过 CTest。Godot 在 Windows 原生后端上通过任务与存档恢复测试。macOS 待实机验收。
-
-要验证 Godot 任务与存档恢复，将 C++ 服务的数据库参数换为一份空的 `build/quest-smoke.sqlite3`。Windows 请在已设置用户数据和临时目录的客户端终端运行以下命令，便携版可以用可执行文件的路径代替 `godot`。在同一份测试库和测试档案上，先跑任务测试，再重启 Agent 和 C++ 服务后跑恢复测试。每轮验收从空测试库开始。
-
-```text
-godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
-godot --headless --path client -- --resume-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
-godot --headless --path client -- --training-smoke=17860
-godot --headless --path client -- --journey-smoke=17860 "--test-profile=$PWD/build/journey-smoke.token"
-```
-
-[全真学艺实现计划与接口](docs/quanzhen-training-plan.md) · [历史交付验收记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
+[全真学艺实现计划与接口](docs/quanzhen-training-plan.md) · [后端协议与开发入口](docs/backend.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
 
 ## 致谢与素材
 
