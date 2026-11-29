@@ -140,7 +140,7 @@ brew install cmake python@3.12 boost grpc protobuf nlohmann-json
 ### 存档与验收
 
 - 推荐从[本仓库 Releases](https://github.com/yuexihuanchen/jianghu-agent-town/releases) 下载 ZIP，再在原目录保留 `.local/play/save/`。目录中配套保存 `guest.token` 和 `world.sqlite3`，迁移时请一并复制。旧版档案可以复制到另一个目录，数据库改名为 `world.sqlite3`，使用 `--save-dir <目录>` 打开。
-- 游戏和离线 Agent 每次只监听本机回环地址，端口自动选择。试玩使用离线 Agent；开发者可按[后端说明](docs/backend.md)配置真实模型。
+- 游戏和离线 Agent 每次只监听本机回环地址，端口自动选择。试玩默认使用离线 Agent。运行 `python -m jianghu --model` 可在终端输入自己的模型地址、名称与密钥。[模型配置说明](docs/backend.md#可选真实模型)
 - `python -m jianghu --verify` 用临时档案进行连通性、取名、远行、对话、奖励和战斗验收。服务端测试可运行 `ctest --test-dir build/play --output-on-failure`。
 - 更新前备份存档目录。回到旧源码版本时使用与旧版本配套的备份，避免让旧程序打开新版本迁移过的数据库。
 

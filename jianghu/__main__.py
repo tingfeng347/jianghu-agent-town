@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import hashlib
+from getpass import GetPassWarning, getpass
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 
 from scripts.smoke import ROOT, choose_port, read_agent_port, request, running, wait_for_game
 
@@ -95,19 +97,52 @@ def ready(port):
     raise RuntimeError("C++ 服务和离线 Agent 未通过就绪检查。")
 
 
-def play(godot, build, interpreter, cache, save_dir, env, verify):
+MODEL_FIELDS = {
+    "ZHONGNAN_MODEL_BASE_URL": "模型 API 基地址：",
+    "ZHONGNAN_MODEL_NAME": "模型名称：",
+    "ZHONGNAN_MODEL_API_KEY": "API 密钥（隐藏输入）：",
+}
+
+
+def model_configuration(env, enabled):
+    supplied = {key: env.pop(key, "").strip() for key in MODEL_FIELDS}
+    if not enabled:
+        return {}
+    for key, prompt in MODEL_FIELDS.items():
+        if not supplied[key]:
+            if not sys.stdin.isatty():
+                raise RuntimeError("请在交互终端输入模型设置，或预先设置 ZHONGNAN_MODEL_* 环境变量。")
+            if key.endswith("_API_KEY"):
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", GetPassWarning)
+                        supplied[key] = getpass(prompt).strip()
+                except GetPassWarning:
+                    raise RuntimeError("当前终端无法隐藏密钥输入，请换终端或使用环境变量。") from None
+            else:
+                supplied[key] = input(prompt).strip()
+        if not supplied[key]:
+            raise RuntimeError("模型地址、名称和密钥均为必填项。")
+    return supplied
+
+
+def play(godot, build, interpreter, cache, save_dir, env, verify, model):
     binary_name = "zhongnan_server.exe" if os.name == "nt" else "zhongnan_server"
     server = build / binary_name
     generated = build / "rpc-python"
     if not server.is_file() or not (generated / "agent_pb2.py").is_file():
         raise RuntimeError("构建目录缺少可执行文件或 RPC 模块。请先运行构建。")
-    agent_env = env | {"PYTHONPATH": os.pathsep.join(filter(None, (str(generated), env.get("PYTHONPATH"))))}
+    agent_env = env | model | {"PYTHONPATH": os.pathsep.join(filter(None, (str(generated), env.get("PYTHONPATH"))))}
+    mode = "model" if model else "mock"
+    if model:
+        env = env.copy()
+        env.setdefault("ZHONGNAN_AGENT_TIMEOUT_MS", "5000")
     with ExitStack() as stack:
         if verify:
             save_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache)))
         stack.enter_context(profile_lock(save_dir, "play.lock"))
         agent = stack.enter_context(running(
-            [interpreter, "-B", ROOT / "agent/rpc_server.py", "--mode", "mock", "--port", "0"], env=agent_env))
+            [interpreter, "-B", ROOT / "agent/rpc_server.py", "--mode", mode, "--port", "0"], env=agent_env))
         agent_port = read_agent_port(agent)
         game_port = choose_port()
         game = stack.enter_context(running(
@@ -120,7 +155,7 @@ def play(godot, build, interpreter, cache, save_dir, env, verify):
         else:
             command += ["--", f"--port={game_port}"]
         command.append("--profile=" + str(save_dir / "guest.token"))
-        print("游戏与离线 Agent 已就绪。", flush=True)
+        print(f"游戏与 Agent 已就绪（模式：{mode}）。", flush=True)
         if verify:
             result = subprocess.run(command, env=env, timeout=120, capture_output=True)
             sys.stdout.buffer.write(result.stdout)
@@ -152,8 +187,11 @@ def main():
     parser.add_argument("--runtime-python", help="复用已装好 requirements-portable.txt 的 Python")
     parser.add_argument("--save-dir", type=Path, default=ROOT / ".local/play/save")
     parser.add_argument("--skip-build", action="store_true", help="复用前次构建")
+    parser.add_argument("--model", action="store_true", help="启用真实模型，由终端输入设置")
     parser.add_argument("--verify", action="store_true", help="临时存档跑端到端验收，退出后自动清理")
     options = parser.parse_args()
+    if options.model and options.verify:
+        parser.error("--verify 使用离线模式，不能和 --model 同时使用")
     cache = ROOT / ".local/play"
     temporary = cache / "temp"
     temporary.mkdir(parents=True, exist_ok=True)
@@ -161,6 +199,7 @@ def main():
                        [Path("/Applications/Godot.app/Contents/MacOS/Godot"),
                         *sorted((ROOT / ".local/godot-4.5.1").glob("*console.exe"))])
     env = os.environ.copy()
+    model = model_configuration(env, options.model)
     env.update(TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary))
     prefix = options.prefix.resolve() if options.prefix else None
     if prefix:
@@ -178,13 +217,13 @@ def main():
                                   env=env, capture_output=True, timeout=120)
         if imported.returncode or b"SCRIPT ERROR:" in imported.stderr:
             raise RuntimeError(imported.stderr.decode("utf-8", errors="replace") or "Godot 素材导入失败。")
-    play(godot, build, interpreter, cache, options.save_dir.resolve(), env, options.verify)
+    play(godot, build, interpreter, cache, options.save_dir.resolve(), env, options.verify, model)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (EOFError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"启动失败：{error}", file=sys.stderr)
         raise SystemExit(1) from None
     except KeyboardInterrupt:

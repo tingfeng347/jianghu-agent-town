@@ -34,7 +34,9 @@ CTest 覆盖半帧与合帧、超限帧、任务全流程、并发试帖唯一�
 
 真实模型需要用户提供一个支持 OpenAI 兼容 `chat/completions` JSON 模式的服务。默认运行不读取模型配置。启用后，当前 NPC、任务阶段、消息和同一 NPC 最近四轮会发送给所配置的服务，并可能计费。模型不接收服务器持有的会话令牌或试帖字段。
 
-在项目根目录准备下列变量，然后使用 `agent/rpc_server.py --mode model` 启动 Python 服务。密钥仅保留在进程环境中。
+在项目根目录运行 `python -m jianghu --model`。终端会提示输入 OpenAI 兼容 API 基地址、模型名称和 API 密钥。密钥输入隐藏，只传给当次 Agent 进程。启用后，玩家发送的 NPC 对话与该角色的有限上下文会发送到配置的服务。
+
+自动化或已有本地配置可以预先设置以下环境变量。启动器只询问缺少的字段。
 
 | 变量 | 值 |
 |---|---|
@@ -43,6 +45,6 @@ CTest 覆盖半帧与合帧、超限帧、任务全流程、并发试帖唯一�
 | `ZHONGNAN_MODEL_API_KEY` | 本地终端环境中的密钥 |
 | `ZHONGNAN_AGENT_TIMEOUT_MS` | 可给 C++ 设置每次聊天 RPC 的时间，范围 100–8000 毫秒，Mock 默认 500，外部模型可先用 5000 |
 
-沿用 README 的直接启动命令，将 Python 服务从 `--mode mock` 改为 `--mode model`。在启动 C++ 服务的终端设置 `ZHONGNAN_AGENT_TIMEOUT_MS`，并将数据库路径改为 `build/model-demo.sqlite3`。模型模式会将对话发送到所配置的地址。
+开发时也可以配置相同变量，使用 `agent/rpc_server.py --mode model` 单独启动 Agent。C++ 服务在模型模式默认使用 5000 毫秒的 RPC 预算，可按上表调整。
 
 模型适配器用本机 HTTP 测试替身验证请求与响应解析、工具白名单及超时行为。实际测过的模型、负载条件与原始结果见 [本机负载与模型评测](../benchmarks/README.md)。
