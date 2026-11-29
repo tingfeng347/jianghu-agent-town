@@ -2,9 +2,11 @@
 
 ## 本地试玩
 
-从 [GitHub Release v0.2.2](https://github.com/yuexihuanchen/jianghu-agent-town/releases/tag/v0.2.2) 下载 Windows x64 试玩包。将 ZIP 完整解压到可写目录，双击 `Play.exe`。默认使用离线 NPC Agent。存档在解压目录的 `.local/play/save/`，迁移时配套保留 `guest.token` 和 `world.sqlite3`。
+从 [GitHub Release v0.2.3](https://github.com/yuexihuanchen/jianghu-agent-town/releases/tag/v0.2.3) 下载 Windows x64 试玩包。将 ZIP 完整解压到可写目录，双击 `Play.exe`。默认使用离线 NPC Agent。存档在解压目录的 `.local/play/save/`，迁移时配套保留 `guest.token` 和 `world.sqlite3`。
 
 想使用自己的模型，在 PowerShell 打开解压后的目录并运行 `.Play.exe --model`。终端会隐藏密钥输入。此模式下，相关自由对话会发送给配置的模型服务。
+
+v0.2.3 在 Windows 游戏客户端使用 Godot 4.5.1 随附的 CA 证书包。详见 [证书来源](../client/certificates/README.md)。
 
 ## 维护者构建
 
