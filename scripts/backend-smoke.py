@@ -1,7 +1,7 @@
 """Offline integration checks for the TCP game server and its Agent sidecar."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import selectors
 import signal
 import socket
+import sqlite3
 import struct
 import threading
 import sys
@@ -132,7 +133,7 @@ def check_explicit_chat(port):
         early = ask_tool(player, "last-mile-early", "request_trial_token")
         assert early["tool_result"]["error"] == "trial_not_qualified"
         assert early["degraded"] is False and "permit" not in early
-        assert "请教全真剑法" in early["tool_result"]["guidance"]
+        assert "请教重阳剑法" in early["tool_result"]["guidance"]
         assert ask_tool(player, "bad-intent", "", ok=False)["error"] == "invalid_request"
         assert ask_tool(player, "unknown-intent", "learn", ok=False)["error"] == "invalid_request"
         assert ask_tool(player, "wrong-intent-type", 1, ok=False)["error"] == "invalid_request"
@@ -155,7 +156,7 @@ def check_explicit_chat(port):
             result = ask_tool(player, f"{npc}-read-only", "get_training_status", npc=npc)
             tool = result["tool_result"]
             assert tool["stage"] == "permit_issued" and tool["guidance"] in result["reply"]
-            assert "内力 30" in tool["guidance"] and "外功 10" in tool["guidance"]
+            assert "山门" in tool["guidance"]
             assert all(secret not in json.dumps(result) for secret in (permit, token))
             assert "permit" not in result and "permit" not in tool
 
@@ -204,26 +205,128 @@ def check_quest(port):
         return token, permit, verified
 
 
+def check_journey_events(port):
+    with connect(port) as player, connect(port) as other:
+        token = authenticate(player)
+        authenticate(other)
+        for request_id, name in (("control", "A\nB"), ("long", "侠" * 13)):
+            assert call(player, request_id, "set_name", ok=False, name=name)["error"] == "invalid_name"
+        for conn in (player, other):
+            assert call(conn, "shared-name", "set_name", name="同名")["display_name"] == "同名"
+            assert call(conn, "far-npc", "chat", ok=False, npc="hong", message="你好")["error"] == "npc_unavailable"
+            call(conn, "to-trail", "travel", destination="trail")
+            call(conn, "to-market", "travel", destination="market")
+            call(conn, "to-valley", "travel", destination="jueqing_valley")
+        call(other, "market-return", "travel", destination="market")
+        assert call(other, "early-handover", "journey", ok=False,
+                    event="report_errand")["error"] == "journey_prerequisite"
+        call(other, "take-errand", "journey", event="take_errand")
+        call(other, "to-trail-again", "travel", destination="trail")
+        call(other, "market-again", "travel", destination="market")
+        call(other, "find-manifest", "journey", event="find_manifest")
+        assert call(other, "handover", "journey", event="report_errand")["growth"]["outer"] == 5
+        call(other, "return-to-valley", "travel", destination="jueqing_valley")
+        assert call(player, "wrong-event", "journey", ok=False,
+                    event="take_medicine")["error"] == "journey_unavailable"
+        assert call(player, "premature", "journey", ok=False,
+                    event="ask_herbs")["error"] == "journey_prerequisite"
+        assert not call(player, "barred", "journey", event="valley_gate")["follow_herb_path"]
+        lord = call(player, "gate-witness", "chat", npc="guzhu", message="你见过我吗？")
+        assert "内院门口" in lord["reply"]
+        call(player, "help", "journey", event="help_traveler")
+        witness = call(player, "green", "chat", npc="gongsun", message="你听说了吗？")
+        stranger = call(player, "lord", "chat", npc="guzhu", message="你听说了吗？")
+        unrelated = call(other, "green", "chat", npc="gongsun", message="你听说了吗？")
+        assert "杨过救了他" in witness["reply"]
+        assert "杨过救了他" not in stranger["reply"] and "杨过救了他" not in unrelated["reply"]
+        for req in ("reward", "reward", "second-reward"):
+            assert call(player, req, "journey", event="ask_herbs")["growth"]["outer"] == 5
+        assert call(player, "herb-path", "journey", event="valley_gate")["follow_herb_path"]
+    with connect(port) as resumed:
+        authenticate(resumed, token)
+        state = call(resumed, "resumed-journey", "growth")
+        assert state["display_name"] == "同名" and state["growth"]["scene"] == "jueqing_valley"
+    return token
+
+
+def check_journey_restart(port, token):
+    with connect(port) as player:
+        authenticate(player, token)
+        memory = call(player, "restart-witness", "chat", npc="gongsun", message="那位旅人呢？")
+        assert "杨过救了他" in memory["reply"]
+        assert call(player, "restart-reward", "journey", event="ask_herbs")["growth"]["outer"] == 5
+
+
+def check_v3_migration(server, agent, database):
+    token, permit = "a" * 32, "b" * 32
+    with closing(sqlite3.connect(database)) as legacy, legacy:
+        legacy.executescript("""
+            CREATE TABLE quest_players (id INTEGER PRIMARY KEY, session_token TEXT,
+                stage INTEGER, permit TEXT);
+            CREATE TABLE quest_growth (player INTEGER PRIMARY KEY REFERENCES quest_players(id),
+                inner_milli INTEGER, outer_skill INTEGER, elixirs INTEGER, scene TEXT,
+                has_sword INTEGER, sword_equipped INTEGER, knows_jade INTEGER, in_chamber INTEGER);
+            INSERT INTO quest_growth VALUES (1, 12000, 35, 0, 'tomb', 1, 1, 1, 1);
+            PRAGMA user_version = 3;
+        """)
+        legacy.execute("INSERT INTO quest_players VALUES (1, ?, 3, ?)", (token, permit))
+    with start_game(server, agent, database) as (game, port), connect(port) as player:
+        authenticate(player, token)
+        reply = call(player, "migrate", "growth")
+        assert reply["permit"] == permit and reply["display_name"] == ""
+        growth = reply["growth"]
+        assert growth["scene"] == "tomb_room" and growth["outer"] == 35 and growth["inner"] >= 12
+        assert growth["sword_equipped"] and growth["knows_jade"]
+        assert call(player, "rename-old", "set_name", name="临风")["permit"] == permit
+        check_shutdown(game)
+
+
 def check_training(port):
     with connect(port) as player:
         token = authenticate(player)
         def growth(request_id, op="growth", **fields):
             return call(player, request_id, op, **fields)["growth"]
 
+        assert call(player, "bad-alias", "set_name", ok=False, name="   ")["error"] == "invalid_name"
+        assert call(player, "alias", "set_name", name="临风")["display_name"] == "临风"
+        assert call(player, "alias", "set_name", name="临风")["display_name"] == "临风"
+        assert call(player, "name-check", "status")["display_name"] == "临风"
         initial = growth("initial")
         assert initial["scene"] == "courtyard" and initial["elixirs"] == 1
         assert initial["inner"] == initial["outer"] == initial["power"] == 0
-        assert call(player, "closed", "travel", ok=False, destination="trail")["error"] == "travel_locked"
+        assert growth("depart", "travel", destination="trail")["scene"] == "trail"
+        assert call(player, "skip-market", "travel", ok=False, destination="huashan")["error"] == "use_mountain_trail"
+        growth("market-journey", "travel", destination="market")
+        for remote in ("huashan", "jueqing_valley", "xiangyang", "peach_island"):
+            assert growth("to-" + remote, "travel", destination=remote)["scene"] == remote
+            assert call(player, "skip-back-" + remote, "travel", ok=False,
+                        destination="trail")["error"] == "use_mountain_trail"
+            assert growth("back-" + remote, "travel", destination="market")["scene"] == "market"
+        growth("market-back", "travel", destination="trail")
+        assert growth("visit", "travel", destination="tomb")["scene"] == "tomb"
+        assert call(player, "outside-study", "study_manual", ok=False)["error"] == "tomb_required"
+        assert growth("step-inside", "travel", destination="tomb_room")["scene"] == "tomb_room"
+        assert growth("study", "study_manual")["knows_jade"]
+        assert growth("study", "study_manual")["outer"] == 5
+        assert growth("sit-bed", "meditate", enabled=True)["meditating"]
+        growth("step-outside", "travel", destination="tomb")
+        assert growth("return", "travel", destination="trail")["scene"] == "trail"
+        growth("home", "travel", destination="courtyard")
+        assert not growth("bag")["has_sword"]
+        assert call(player, "empty", "equip_sword", ok=False)["error"] == "weapon_missing"
+        assert growth("take", "pickup_sword")["has_sword"]
+        assert growth("wear", "equip_sword")["sword_equipped"]
+        assert not growth("remove", "unequip_sword")["sword_equipped"]
         learn_and_practice(player)
-        assert growth("after-quest")["outer"] == 10
+        assert growth("after-quest")["outer"] == 15
         order = ["left", "right", "confirm"]
-        assert growth("second-form", "practice", moves=order)["outer"] == 20
-        assert growth("second-form", "practice", moves=order)["outer"] == 20
+        assert growth("second-form", "practice", moves=order)["outer"] == 25
+        assert growth("second-form", "practice", moves=order)["outer"] == 25
         permit = expect_token(ask_permit(player, "training-permit"), "permit")
         assert growth("sit", "meditate", enabled=True)["meditating"]
         time.sleep(2.1)
         cultivated = growth("while-sitting")
-        assert cultivated["inner"] >= 6 and cultivated["power"] == cultivated["inner"] + 20
+        assert cultivated["inner"] >= 6 and cultivated["power"] == cultivated["inner"] + 25
         used = growth("medicine", "elixir")
         assert used["inner"] >= cultivated["inner"] + 12 and used["elixirs"] == 0
         assert growth("medicine", "elixir") == used
@@ -518,16 +621,19 @@ def main():
                 check_explicit_chat(port)
                 token, permit, verified = check_quest(port)
                 training_token = check_training(port)
+                journey_token = check_journey_events(port)
                 check_memory_and_competing_permits(port)
                 check_shutdown(game)
             with start_game(options.server, agent_port, database) as (game, port):
                 check_restart(port, token, permit, verified)
+                check_journey_restart(port, journey_token)
                 with connect(port) as player:
                     authenticate(player, training_token)
                     growth = call(player, "restart-growth", "growth")["growth"]
                     assert growth["can_travel"] and growth["scene"] == "courtyard"
-                    assert growth["outer"] == 20 and growth["elixirs"] == 0
+                    assert growth["outer"] == 25 and growth["has_sword"] and growth["knows_jade"] and growth["elixirs"] == 0
                 check_shutdown(game)
+            check_v3_migration(options.server, agent_port, Path(temporary) / "v3.sqlite3")
         check_slow_agent(options.server, options.agent_python, Path(temporary) / "slow.sqlite3")
         check_disconnect(options.server, options.agent_python, Path(temporary) / "disconnect.sqlite3")
         check_shutdown_drains(options.server, options.agent_python, Path(temporary) / "drain.sqlite3")

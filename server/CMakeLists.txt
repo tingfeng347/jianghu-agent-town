@@ -125,6 +125,13 @@ if(WIN32)
     target_link_libraries(zhongnan_server PRIVATE bcrypt ws2_32 mswsock)
     if(MINGW)
         target_link_options(zhongnan_server PRIVATE -municode)
+        set(runtime_dirs ${CMAKE_PREFIX_PATH})
+        list(TRANSFORM runtime_dirs APPEND "/bin")
+        get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        add_custom_command(TARGET zhongnan_server POST_BUILD
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/stage-mingw-runtime.py"
+                    "$<TARGET_FILE:zhongnan_server>" "${CMAKE_OBJDUMP}" ${runtime_dirs} "${compiler_dir}"
+            VERBATIM)
     endif()
 endif()
 if(MSVC)

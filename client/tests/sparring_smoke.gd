@@ -19,6 +19,15 @@ func _initialize() -> void:
 	expect(duel.step(TICK, Vector2.ZERO, NEAR, "strike")["event"] != "hit", "cannot strike within cooldown")
 
 	duel.start()
+	duel.jade_form = true
+	expect(duel.issue_action("strike", 0) == "jade_hit" and duel.opponent_hp == 70, "equipped jade form adds eight damage")
+	duel.jade_form = false
+	duel.huashan_form = true
+	duel.start()
+	expect(duel.issue_action("strike", 0) == "huashan_hit" and duel.opponent_hp == 72,
+		"unarmed Huashan form adds six damage")
+	duel.huashan_form = false
+	duel.start()
 	var player_hp := take_turn(duel, "")
 	expect(player_hp < 100, "unguarded opponent strike lands")
 	duel.start()

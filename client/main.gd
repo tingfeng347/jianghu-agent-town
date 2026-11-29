@@ -3,28 +3,34 @@ extends Control
 const Courtyard = preload("res://courtyard.gd")
 const Palette = preload("res://ink_theme.gd")
 const GameConnection = preload("res://game_connection.gd")
+const Journeys = preload("res://journeys.gd")
 const STAGES := ["untrained", "taught", "qualified", "permit_issued", "tomb_verified"]
-const STEPS := ["拜师学全真剑法", "完成三式试练", "向师父请取试帖", "与明远师兄切磋"]
+const STEPS := ["拜师学重阳剑法", "完成三式试练", "向师父请取试帖", "与明远师兄切磋"]
 const NPC_NAMES := {"instructor": "全真教习", "senior": "清和师兄", "disciple": "明远师兄",
-	"keeper": "古墓守门人", "vendor": "茶铺掌柜", "trail": "山门外驿道"}
+	"keeper": "小龙女", "vendor": "茶铺掌柜", "trail": "山门外驿道"}
 const GUIDE := {
-	"instructor": "初来终南山？往前走，到我身边，我先教你全真剑法三式。",
+	"instructor": "初来终南山？往前走，到我身边，我先教你重阳剑法三式。",
 	"senior": "看清招式再出剑。左起、右收、确认式，再练一遍，外功便多一分。",
 	"disciple": "来练武坪试试剑。等我收招时靠近，再出手。",
-	"keeper": "崖壁里那道石门通往旧石室。带了全真试帖的话，请到阶下给我看。",
+	"keeper": "石室清静。若要调息，可用寒玉床。",
 	"vendor": "刚下山？喝碗热茶。沿街还有布铺和粮摊，西头接上山的路。",
 	"trail": "下了山门石阶，左边沿松林去古墓，右边沿驿道下山入市。"
 }
 const LOCATION_NAMES := {"courtyard": "全真教内院", "trail": "山门外驿道",
-	"tomb": "活死人墓入口", "market": "山下市街"}
+	"tomb": "古墓石门外", "tomb_room": "古墓内室", "market": "山下市街"}
 const ROUTE_ACTIONS := {
 	"gate_out": ["trail", "走出全真山门"],
 	"gate_in": ["courtyard", "回全真教内院"],
 	"tomb_path": ["tomb", "沿松林山径去古墓"],
+	"enter_chamber": ["tomb_room", "推开石门"],
+	"leave_chamber": ["tomb", "走出古墓"],
 	"market_path": ["market", "下山去市街"],
 	"return_path": ["trail", "返回山门外驿道"]
 }
 const ERRORS := {
+	"invalid_name": "化名需为 1～12 个字符，开头和结尾不可留空。",
+	"journey_prerequisite": "先在附近寻找线索或与其他人交谈。",
+	"journey_unavailable": "这里无法进行这项行动。",
 	"connection_lost": "连接中断。可以重新连接并恢复档案。",
 	"busy": "山门事务繁忙，请稍后重试。",
 	"request_timeout": "尚未收到结果。可重试同一请求或同步进度。",
@@ -50,6 +56,10 @@ var busy := false
 var heartbeating := false
 var live_growth := false
 var growth := {}
+var display_name := ""
+var alias_input: LineEdit
+var alias_button: Button
+var event_button: Button
 var connected := false
 var invalid_profile := false
 var test_mode := false
@@ -78,6 +88,8 @@ var role_nearby := ""
 var rows: Array[Label] = []
 var action: Button
 var sync_button: Button
+var gear_button: Button
+var manual_button: Button
 var training_status_button: Button
 var practice_box: HBoxContainer
 var move_text: Label
@@ -97,6 +109,7 @@ func _ready() -> void:
 	var smoke := false
 	var resume_smoke := false
 	var training_smoke := false
+	var journey_smoke := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--probe="):
 			connection.port = arg.trim_prefix("--probe=").to_int()
@@ -107,12 +120,15 @@ func _ready() -> void:
 		elif arg.begins_with("--resume-smoke="):
 			connection.port = arg.trim_prefix("--resume-smoke=").to_int()
 			resume_smoke = true
+		elif arg.begins_with("--journey-smoke="):
+			connection.port = arg.trim_prefix("--journey-smoke=").to_int()
+			journey_smoke = true
 		elif arg.begins_with("--training-smoke="):
 			connection.port = arg.trim_prefix("--training-smoke=").to_int()
 			training_smoke = true
 		elif arg.begins_with("--test-profile="):
 			profile_path = arg.trim_prefix("--test-profile=")
-	test_mode = probe or smoke or resume_smoke or training_smoke or OS.get_cmdline_user_args().has("--review")
+	test_mode = probe or smoke or resume_smoke or training_smoke or journey_smoke or OS.get_cmdline_user_args().has("--review")
 	live_growth = not test_mode or training_smoke
 	add_child(connection)
 	build_ui()
@@ -128,6 +144,8 @@ func _ready() -> void:
 		run_quest_smoke.call_deferred()
 	elif resume_smoke:
 		run_resume_smoke.call_deferred()
+	elif journey_smoke:
+		run_journey_smoke.call_deferred()
 	elif training_smoke:
 		run_training_smoke.call_deferred()
 	elif OS.get_cmdline_user_args().has("--review"):
@@ -303,6 +321,18 @@ func make_journal(parent: Control) -> void:
 	training_status_button = button("查看修习", request_training_status)
 	training_status_button.name = "TrainingStatusButton"
 	heading.add_child(training_status_button)
+	var identity := HBoxContainer.new()
+	layout.add_child(identity)
+	alias_input = LineEdit.new()
+	alias_input.placeholder_text = "输入江湖化名（1～12 字）"
+	alias_input.max_length = 12
+	alias_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	alias_input.text_submitted.connect(func(_name): save_alias())
+	identity.add_child(alias_input)
+	alias_button = button("保存化名", save_alias)
+	identity.add_child(alias_button)
+	event_button = button("", play_journey)
+	layout.add_child(event_button)
 	location_text = label("", 15, Palette.MUTED)
 	location_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layout.add_child(location_text)
@@ -318,6 +348,12 @@ func make_journal(parent: Control) -> void:
 	for control in [sit_button, elixir_button]:
 		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cultivation.add_child(control)
+	var gear_row := HBoxContainer.new()
+	layout.add_child(gear_row)
+	gear_button = button("拾取木剑", change_weapon)
+	gear_row.add_child(gear_button)
+	manual_button = button("研习玉女心经", func(): begin_request("study_manual", {}))
+	gear_row.add_child(manual_button)
 	line(layout, Palette.RULE)
 	for i in range(STEPS.size()):
 		var row := label("", 17)
@@ -382,14 +418,22 @@ func update_yard_input() -> void:
 
 func on_nearby(role: String) -> void:
 	role_nearby = role
-	var prompts := {"instructor": "E  与师父交谈", "disciple": "E  与明远师兄切磋",
+	var prompts := {"sword_rack": "E  查看全真配剑", "instructor": "E  与师父交谈", "disciple": "E  与明远师兄切磋",
 		"senior": "E  随清和师兄练剑",
 		"visitor": "E  交谈"}
 	arena_hint.text = "E  " + ROUTE_ACTIONS[role][1] if ROUTE_ACTIONS.has(role) else (
 		prompts.get(role, "WASD / 方向键  行走　·　E  交互"))
 	var conversations_by_role := {"instructor": "instructor", "disciple": "disciple", "senior": "senior",
-		"visitor": "keeper" if yard.scene == "tomb" else "vendor"}
-	var npc: String = conversations_by_role.get(role, place)
+		"visitor": "keeper" if yard.scene == "tomb_room" else "vendor"}
+	var npc: String = conversations_by_role.get(role, role if Journeys.PEOPLE.has(role) else place)
+	if Journeys.LANDMARKS.has(role):
+		arena_hint.text = "E  " + Journeys.LANDMARKS[role][2]
+	elif Journeys.PLACES.has(role):
+		arena_hint.text = "E  " + Journeys.PLACES[role][1]
+	elif role == "return_market":
+		arena_hint.text = "E  返回山下市集"
+	elif Journeys.PEOPLE.has(role):
+		arena_hint.text = "E  与" + npc_name(role) + "交谈"
 	if npc != place:
 		set_conversation(npc)
 	refresh()
@@ -397,8 +441,34 @@ func on_nearby(role: String) -> void:
 
 func set_conversation(npc: String) -> void:
 	place = npc
-	npc_text.text = NPC_NAMES[npc]
+	npc_text.text = npc_name(npc)
 	show_conversation()
+
+
+func npc_name(npc: String) -> String:
+	return Journeys.PEOPLE[npc][0] if Journeys.PEOPLE.has(npc) else NPC_NAMES[npc]
+
+
+func location_name() -> String:
+	return Journeys.PLACES[yard.scene][0] if Journeys.PLACES.has(yard.scene) else LOCATION_NAMES[yard.scene]
+
+
+func save_alias() -> void:
+	var chosen := alias_input.text.strip_edges()
+	if not connected:
+		return
+	if chosen.is_empty():
+		announce("请输入想使用的江湖化名。")
+		return
+	alias_input.release_focus()
+	begin_request("set_name", {"name": chosen})
+
+
+func play_journey() -> void:
+	if connected and Journeys.PEOPLE.has(role_nearby):
+		var event: String = Journeys.PEOPLE[role_nearby][3]
+		if not event.is_empty():
+			begin_request("journey", {"event": event})
 
 
 func interact_with(role: String) -> void:
@@ -407,24 +477,32 @@ func interact_with(role: String) -> void:
 	if yard.meditating:
 		stop_meditating()
 		return
+	if Journeys.LANDMARKS.has(role):
+		begin_request("journey", {"event": role})
+		return
+	if Journeys.PLACES.has(role) or role == "return_market":
+		begin_request("travel", {"destination": "market" if role == "return_market" else role})
+		return
+	if Journeys.PEOPLE.has(role):
+		input.grab_focus()
+		return
 	if ROUTE_ACTIONS.has(role):
 		try_travel(role)
 		return
 	match role:
+		"sword_rack":
+			change_weapon()
 		"instructor":
 			if stage in [0, 2]:
 				primary_action()
 			elif stage != 1:
 				input.grab_focus()
 		"senior":
-			announce("选左 → 右 → 确认式，再提交练剑。" if stage >= 1 else "先随师父学习全真剑法。")
+			announce("选左 → 右 → 确认式，再提交练剑。" if stage >= 1 else "先随师父学习重阳剑法。")
 		"disciple":
-			if stage >= 3:
-				start_sparring()
-			else:
-				announce("弟子正在等你向教习领帖。")
+			start_sparring()
 		"visitor":
-			if yard.scene == "tomb":
+			if yard.scene == "tomb_room":
 				if stage == 3:
 					begin_request("verify", {"permit": permit})
 				else:
@@ -433,15 +511,21 @@ func interact_with(role: String) -> void:
 				announce("掌柜添了一碗热茶。沿市街西头可返回山门外。")
 
 
-func try_travel(role: String) -> void:
-	if role == "gate_out" and not growth.get("can_travel", false):
-		announce(ERRORS["travel_locked"])
+func change_weapon() -> void:
+	if busy or not connected or not pending.is_empty():
 		return
+	if not growth.get("has_sword", false):
+		begin_request("pickup_sword", {})
+	else:
+		begin_request("unequip_sword" if growth.get("sword_equipped", false) else "equip_sword", {})
+
+
+func try_travel(role: String) -> void:
 	begin_request("travel", {"destination": ROUTE_ACTIONS[role][0]})
 
 
 func set_meditation(enabled: bool) -> void:
-	if not busy and connected and pending.is_empty() and yard.scene == "courtyard" and yard.duel.state != "active":
+	if not busy and connected and pending.is_empty() and yard.scene in ["courtyard", "tomb_room"] and yard.duel.state != "active":
 		input.release_focus()
 		begin_request("meditate", {"enabled": enabled})
 
@@ -463,8 +547,6 @@ func start_sparring() -> void:
 	if yard.meditating or yard.scene != "courtyard":
 		return
 	input.release_focus()
-	yard.duel.strike_bonus = mini(5, int(float(growth.get("outer", 0)) / 10.0))
-	yard.duel.breath_bonus = minf(5.0, float(growth.get("inner", 0)) / 10.0)
 	yard.start_duel()
 
 
@@ -473,16 +555,17 @@ func leave_sparring() -> void:
 
 
 func update_duel() -> void:
-	if yard.duel.state == "won":
+	if yard.duel.state == "won" and yard.scene == "courtyard":
 		duel_complete = true
 	your_health.value = yard.duel.player_hp
+	foe_health.max_value = yard.duel.opponent_max_hp
 	foe_health.value = yard.duel.opponent_hp
 	energy.value = yard.duel.stamina
 	var phase: String = yard.duel.opponent_phase
 	match yard.duel.state:
 		"active":
 			arena_hint.text = "J  出招　·　K  格挡　·　空格  闪避　·　Esc  退出"
-			var feedback := {"hit": "命中", "miss": "落空，试着靠近对手", "blocked": "格挡成功",
+			var feedback := {"jade_hit": "玉女剑式命中", "huashan_hit": "华山掌式命中", "hit": "命中", "miss": "落空，试着靠近对手", "blocked": "格挡成功",
 				"evaded": "闪避成功", "hurt": "被击中", "tired": "气力不足", "opponent_miss": "避开了对手"}
 			duel_note.text = "对手正在蓄势" if phase == "windup" else feedback.get(yard.event_text,
 				"对手正在回气" if phase == "recover" else "对手正在靠近")
@@ -501,19 +584,28 @@ func refresh() -> void:
 	var fighting: bool = yard.duel.state == "active"
 	var ended: bool = yard.duel.state in ["won", "lost"]
 	var home: bool = yard.scene == "courtyard"
-	header_location.text = LOCATION_NAMES[yard.scene]
-	location_text.text = "所在地点  " + LOCATION_NAMES[yard.scene]
+	header_location.text = location_name()
+	location_text.text = "所在地点  " + location_name()
 	growth_text.text = "内力 —    外功 —    武力 —" if growth.is_empty() else (
 		"内力 %d    外功 %d    武力 %d" % [growth["inner"], growth["outer"], growth["power"]])
 	gate_text.text = ("左往古墓 · 右往市街 · 北回全真教" if yard.scene == "trail" else
+		"走近石门按 E 进入内室" if yard.scene == "tomb" else
+		"来时的石门可以返回墓外" if yard.scene == "tomb_room" else
+		"沿街缘找驿道、官道或渡口" if yard.scene == "market" else
 		"由路标返回山门外驿道" if not home else
 		"打坐中 · 移动可起身" if yard.meditating else
-		"可从内院南侧山门出山" if growth.get("can_travel", false) else
-		"出山需试帖、内力 %d、外功 %d" % [
-			growth.get("inner_required", 30), growth.get("outer_required", 20)])
+		"可从内院南侧山门出山")
 	sit_button.text = "起身" if yard.meditating else "打坐 · 三倍"
 	sit_button.disabled = busy or not connected or not pending.is_empty()
-	sit_button.visible = home and not fighting
+	sit_button.visible = (home or yard.scene == "tomb_room" and role_nearby == "visitor" or yard.meditating) and not fighting
+	if yard.scene == "tomb_room" and not yard.meditating:
+		sit_button.text = "寒玉床 · 五倍"
+	gear_button.visible = not fighting and (growth.get("has_sword", false) or home and role_nearby == "sword_rack")
+	gear_button.disabled = busy or not connected or not pending.is_empty()
+	gear_button.text = ("卸下木剑" if growth.get("sword_equipped", false) else "佩戴木剑") if growth.get("has_sword", false) else "拾取架上木剑"
+	manual_button.visible = yard.scene == "tomb_room" and role_nearby == "visitor"
+	manual_button.disabled = gear_button.disabled or growth.get("knows_jade", false)
+	manual_button.text = "玉女剑式已学" if growth.get("knows_jade", false) else "研习玉女心经"
 	elixir_button.text = "培元丹 ×%d" % growth.get("elixirs", 0)
 	elixir_button.disabled = (busy or not connected or not pending.is_empty()
 		or growth.get("elixirs", 0) == 0 or growth.get("inner", 0) >= 100)
@@ -541,14 +633,19 @@ func refresh() -> void:
 		var shown := PackedStringArray()
 		for move in moves:
 			shown.append(names[move])
-		move_text.text = "全真剑法  左 → 右 → 确认\n已选：" + ("请选择三式" if shown.is_empty() else " → ".join(shown))
+		move_text.text = "重阳剑法  左 → 右 → 确认\n已选：" + ("请选择三式" if shown.is_empty() else " → ".join(shown))
 	duel_panel.visible = fighting or ended
+	alias_button.disabled = busy or not connected or not pending.is_empty()
+	event_button.visible = not fighting and Journeys.PEOPLE.has(role_nearby) and Journeys.PEOPLE[role_nearby][3] != ""
+	event_button.disabled = alias_button.disabled
+	if event_button.visible:
+		event_button.text = Journeys.PEOPLE[role_nearby][4]
 	var can_chat := can_send_dialogue()
 	training_status_button.visible = home and role_nearby == "instructor" and not fighting
 	training_status_button.disabled = not can_chat
-	input.get_parent().visible = home or yard.scene == "tomb"
+	input.get_parent().visible = home or Journeys.PEOPLE.has(role_nearby) or yard.scene == "tomb_room"
 	input.editable = can_chat
-	input.placeholder_text = "与%s交谈…" % NPC_NAMES[place] if can_chat else "走近师父或古墓守门人即可交谈"
+	input.placeholder_text = "与%s交谈…" % npc_name(place) if can_chat else "走近师父或小龙女即可交谈"
 	send_button.disabled = not can_chat
 	action.disabled = busy or fighting
 	action.visible = not fighting
@@ -563,13 +660,25 @@ func refresh() -> void:
 	elif yard.meditating:
 		action.text = "结束打坐"
 	elif ended:
-		action.text = "再切磋一场"
+		action.text = "再切磋一场" if home else "离开交战处"
+	elif Journeys.LANDMARKS.has(role_nearby):
+		action.text = Journeys.LANDMARKS[role_nearby][2]
+	elif Journeys.PLACES.has(role_nearby):
+		action.text = Journeys.PLACES[role_nearby][1]
+	elif role_nearby == "return_market":
+		action.text = "返回山下市集"
+	elif Journeys.PEOPLE.has(role_nearby):
+		action.text = "与" + npc_name(role_nearby) + "交谈"
 	elif ROUTE_ACTIONS.has(role_nearby):
 		action.text = ROUTE_ACTIONS[role_nearby][1]
+	elif role_nearby == "sword_rack":
+		action.text = gear_button.text
 	elif role_nearby == "visitor":
-		action.text = "与守门人交谈" if yard.scene == "tomb" else "在茶铺歇脚"
+		action.text = "与小龙女交谈" if yard.scene == "tomb_room" else "在茶铺歇脚"
 	elif not home:
 		action.visible = false
+	elif role_nearby == "disciple":
+		action.text = "开始切磋"
 	elif stage == 0 or stage == 2:
 		action.text = "走近全真教习" if role_nearby != "instructor" else (
 			"向教习请教" if stage == 0 else "向教习请取试帖")
@@ -598,7 +707,7 @@ func show_conversation() -> void:
 		child.queue_free()
 	var history: Array = conversations.get(place, [])
 	if history.is_empty():
-		add_dialogue_line(NPC_NAMES[place], GUIDE[place], false)
+		add_dialogue_line(npc_name(place), GUIDE.get(place, "走近后按 E 交谈。"), false)
 	else:
 		for entry in history:
 			add_dialogue_line(entry["speaker"], entry["text"], entry["player"])
@@ -627,6 +736,13 @@ func append_dialogue(npc: String, speaker: String, text: String, player: bool, d
 
 
 func update_snapshot(answer: Dictionary) -> void:
+	if answer.has("display_name"):
+		var received_name: String = answer["display_name"]
+		if received_name != display_name:
+			display_name = received_name
+			alias_input.text = display_name
+		yard.player.get_node("Title").text = display_name if not display_name.is_empty() else "杨过"
+
 	var received := STAGES.find(answer.get("stage", ""))
 	if received >= stage and received >= 0:
 		stage = received
@@ -634,11 +750,16 @@ func update_snapshot(answer: Dictionary) -> void:
 			permit = answer["permit"]
 	if answer.has("growth"):
 		growth = answer["growth"]
+		yard.duel.strike_bonus = mini(5, int(float(growth.get("outer", 0)) / 10.0))
+		yard.duel.jade_form = growth.get("knows_jade", false) and growth.get("sword_equipped", false)
+		yard.duel.huashan_form = growth.get("knows_huashan", false) and not growth.get("sword_equipped", false)
+		yard.duel.breath_bonus = minf(5.0, float(growth.get("inner", 0)) / 10.0)
+		yard.player.wooden_sword = growth.get("sword_equipped", false)
 		yard.meditating = growth.get("meditating", false)
 		var destination: String = growth.get("scene", "courtyard")
 		if destination != yard.scene:
 			input.release_focus()
-			set_conversation({"courtyard": "instructor", "trail": "trail", "tomb": "keeper", "market": "vendor"}[destination])
+			set_conversation({"courtyard": "instructor", "trail": "trail", "tomb": "trail", "tomb_room": "keeper", "market": "vendor"}.get(destination, "trail"))
 			yard.show_scene(destination)
 
 
@@ -690,7 +811,7 @@ func sync_profile() -> void:
 	invalid_profile = answer.get("error") == "invalid_token"
 	if connected:
 		update_snapshot(answer)
-		announce("山门已连接")
+		announce("你醒来时已经成了杨过。可在手札留下江湖化名。" if display_name.is_empty() and not test_mode else "山门已连接")
 	else:
 		announce(error_text(answer))
 	if not saved and answer.get("ok", false):
@@ -726,14 +847,19 @@ func primary_action() -> void:
 	elif yard.meditating:
 		stop_meditating()
 	elif yard.duel.state in ["won", "lost"]:
-		start_sparring()
-	elif ROUTE_ACTIONS.has(role_nearby) or role_nearby == "visitor":
+		if yard.scene == "courtyard":
+			start_sparring()
+		else:
+			leave_sparring()
+	elif ROUTE_ACTIONS.has(role_nearby) or role_nearby in ["visitor", "sword_rack", "return_market"] \
+			or Journeys.PLACES.has(role_nearby) or Journeys.PEOPLE.has(role_nearby) \
+			or Journeys.LANDMARKS.has(role_nearby):
 		interact_with(role_nearby)
 	elif role_nearby == "instructor" and stage == 0:
 		begin_request("learn", {})
 	elif role_nearby == "instructor" and stage == 2:
 		queue_chat("请给我试帖。", "request_trial_token")
-	elif role_nearby == "disciple" and stage >= 3:
+	elif role_nearby == "disciple":
 		start_sparring()
 
 
@@ -754,7 +880,7 @@ func submit_practice() -> void:
 func can_send_dialogue() -> bool:
 	return (connected and not busy and pending.is_empty() and not yard.meditating
 		and yard.duel.state != "active"
-		and (role_nearby == "instructor" or (role_nearby == "visitor" and yard.scene == "tomb")))
+		and (Journeys.PEOPLE.has(role_nearby) or role_nearby == "instructor" or (role_nearby == "visitor" and yard.scene == "tomb_room")))
 
 
 func request_training_status() -> void:
@@ -831,21 +957,31 @@ func on_success(request: Dictionary, answer: Dictionary) -> void:
 			append_dialogue("instructor", NPC_NAMES["instructor"], "记住次序：左、右、确认。", false)
 		"practice":
 			moves.clear()
-			announce("全真剑法试练合格，外功现为 %d。" % growth.get("outer", 0))
+			announce("重阳剑法试练合格，外功现为 %d。" % growth.get("outer", 0))
 		"meditate":
 			if yard.meditating:
-				announce("吐纳静坐，内力以三倍速度增长。")
+				announce("寒玉床上调息，内力五倍增长。" if yard.scene == "tomb_room" else "吐纳静坐，内力三倍增长。")
 			elif request["fields"]["enabled"]:
 				announce("打坐随连接结束，可重新开始。")
 			else:
 				announce("已起身，恢复自然增长。")
 		"elixir":
 			announce("已服下一枚培元丹，内力增加至 %d。" % growth.get("inner", 0))
+		"set_name":
+			announce("已记下你的江湖化名。")
+		"journey":
+			if answer.get("follow_herb_path", false) and yard.scene == "jueqing_valley":
+				yard.player.position = Vector2(734, 538)
+				yard.player.reset_physics_interpolation()
+				yard.update_nearby()
+			if request["fields"]["event"] == "watch_duel":
+				yard.show_huashan_demo()
+			announce(answer.get("event_reply", "已记入手札。"))
 		"travel":
-			announce("已抵达" + LOCATION_NAMES[yard.scene] + "。")
+			announce("已抵达" + location_name() + "。")
 		"verify":
-			announce("守门人已验过试帖。")
-			append_dialogue("keeper", NPC_NAMES["keeper"], "试帖无误。石门今日闭着，可在此稍作歇息。", false)
+			announce("小龙女已验过试帖。")
+			append_dialogue("keeper", NPC_NAMES["keeper"], "试帖无误。石室清静，可在此调息。", false)
 		"chat":
 			var npc: String = request["fields"]["npc"]
 			var tool: Dictionary = answer.get("tool_result", {})
@@ -853,7 +989,7 @@ func on_success(request: Dictionary, answer: Dictionary) -> void:
 			var reply_text: String = answer.get("reply", "")
 			if not guidance.is_empty() and not reply_text.contains(guidance):
 				reply_text += "\n" + guidance
-			append_dialogue(npc, NPC_NAMES[npc], reply_text, false, answer.get("degraded", false))
+			append_dialogue(npc, npc_name(npc), reply_text, false, answer.get("degraded", false))
 			if not guidance.is_empty():
 				announce(guidance)
 			elif not tool.is_empty() and not tool.get("ok", false):
@@ -1019,9 +1155,13 @@ func run_training_smoke() -> void:
 		return
 	await walk_to(Vector2(500, 538))
 	press_yard_key(KEY_E)
-	if yard.scene != "courtyard" or not feedback_text.text.contains("出山"):
-		fail_test("未达条件拦截山门")
+	await wait_for_request()
+	if yard.scene != "trail":
+		fail_test("新档自由出山")
 		return
+	await walk_to(Vector2(500, 225))
+	press_yard_key(KEY_E)
+	await wait_for_request()
 	await walk_to(Vector2(350, 518))
 	await walk_for("walk_up", 18)
 	press_yard_key(KEY_E)
@@ -1029,7 +1169,7 @@ func run_training_smoke() -> void:
 	select_sword_form()
 	await wait_for_request()
 	if stage != 2 or growth.get("outer") != 10:
-		fail_test("师父教授全真剑法")
+		fail_test("师父教授重阳剑法")
 		return
 	press_yard_key(KEY_E)
 	await wait_for_request()
@@ -1043,6 +1183,20 @@ func run_training_smoke() -> void:
 	await wait_for_request()
 	if stage != 3 or growth.get("outer") != 20:
 		fail_test("师兄陪练及外功到账")
+		return
+	await walk_to(Vector2(610, 391))
+	if role_nearby != "sword_rack" or growth.get("has_sword"):
+		fail_test("全真兵器架与初始空手")
+		return
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if not growth.get("has_sword") or growth.get("sword_equipped"):
+		fail_test("架上拾剑进入随身物品")
+		return
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if not yard.player.wooden_sword:
+		fail_test("佩戴木剑显示于人物")
 		return
 	var previous_inner: int = int(growth["inner"])
 	elixir_button.pressed.emit()
@@ -1080,6 +1234,12 @@ func run_training_smoke() -> void:
 	if yard.scene != "tomb":
 		fail_test("通过山径进入古墓")
 		return
+	await walk_to(Vector2(544, 412))
+	press_yard_key(KEY_E)
+	await wait_for_request()
+	if yard.scene != "tomb_room":
+		fail_test("推门进入内室")
+		return
 	var tomb_start: Vector2 = yard.player.position
 	await walk_to(Vector2(544, 412))
 	if yard.player.position.y >= tomb_start.y - 48 or role_nearby != "visitor":
@@ -1090,6 +1250,9 @@ func run_training_smoke() -> void:
 	if stage != 4:
 		fail_test("古墓验帖")
 		return
+	await walk_to(Vector2(300, 520))
+	press_yard_key(KEY_E)
+	await wait_for_request()
 	await walk_to(Vector2(300, 520))
 	press_yard_key(KEY_E)
 	await wait_for_request()
@@ -1113,7 +1276,7 @@ func run_training_smoke() -> void:
 	if yard.scene != "market" or growth.get("outer") != 20 or growth.get("elixirs") != 0:
 		fail_test("重连保留成长及位置")
 		return
-	await walk_to(Vector2(218, 514))
+	await walk_to(Journeys.MARKET_RETURN)
 	press_yard_key(KEY_E)
 	await wait_for_request()
 	if yard.scene != "trail":
@@ -1134,6 +1297,92 @@ func select_sword_form() -> void:
 	for index in [0, 1, 2]:
 		practice_box.get_child(index).pressed.emit()
 	submit_moves.pressed.emit()
+
+
+func run_journey_smoke() -> void:
+	await sync_profile()
+	yard.market_roll.seed = 814
+	if not connected or yard.player.get_node("Title").text != "杨过":
+		fail_test("穿越开局与默认身份")
+		return
+	alias_input.text = "临风"
+	alias_button.pressed.emit()
+	await wait_for_request()
+	if yard.player.get_node("Title").text != "临风":
+		fail_test("输入化名后更新头顶")
+		return
+	begin_request("travel", {"destination": "trail"})
+	await wait_for_request()
+	begin_request("travel", {"destination": "market"})
+	await wait_for_request()
+	for destination in Journeys.PLACES:
+		var route_marker: Vector2 = Journeys.MARKET_ROUTES[destination]
+		await walk_to(Vector2(460, 475))
+		await walk_to(route_marker)
+		if yard.player.position.distance_to(route_marker) > 24.0 or role_nearby != destination:
+			fail_test("从市集步行到出口 " + destination)
+			return
+		press_yard_key(KEY_E)
+		await wait_for_request()
+		if yard.scene != destination or yard.trail_art.texture == null:
+			fail_test("市集路标和背景 " + destination)
+			return
+		for npc in Journeys.PEOPLE:
+			var person: Array = Journeys.PEOPLE[npc]
+			if person[1] != destination:
+				continue
+			yard.player.position = person[2] + Vector2(0, 32)
+			yard.update_nearby()
+			if role_nearby != npc or not can_send_dialogue():
+				fail_test("场景角色 " + npc)
+				return
+			queue_chat("这里有什么我能帮忙的吗？")
+			await wait_for_request()
+			var dialogue: Array = conversations.get(npc, [])
+			if dialogue.size() < 2:
+				fail_test("角色对话 " + npc)
+				return
+			if person[3] != "":
+				for checkpoint in Journeys.LANDMARKS:
+					var landmark: Array = Journeys.LANDMARKS[checkpoint]
+					if landmark[0] == destination and person[3] in ["deliver_medicine", "explain_path"]:
+						yard.player.position = landmark[1]
+						yard.update_nearby()
+						press_yard_key(KEY_E)
+						await wait_for_request()
+						yard.player.position = person[2] + Vector2(0, 32)
+						yard.update_nearby()
+				event_button.pressed.emit()
+				await wait_for_request()
+		yard.player.position = Journeys.RETURN_POINT
+		yard.update_nearby()
+		press_yard_key(KEY_E)
+		await wait_for_request()
+		if yard.scene != "market" or yard.player.position.distance_to(Journeys.MARKET_ARRIVALS[destination]) > 16.0:
+			fail_test("从同一出口返回市集 " + destination)
+			return
+	connection.close()
+	await sync_profile()
+	if yard.scene != "market" or display_name != "临风" or growth.get("outer") != 20 \
+			or not growth.get("knows_huashan", false):
+		fail_test("化名、位置与四处奖励重连恢复")
+		return
+	yard.set_actor_location(yard.wheel_master, Vector2(861, 398), true)
+	yard.player.position = Vector2(824, 420)
+	for _frame in 100:
+		if yard.duel.state == "active":
+			break
+		await get_tree().physics_frame
+	if yard.rival != yard.wheel_master or yard.duel.opponent_hp != 175.0:
+		fail_test("靠近法王触发交战")
+		return
+	press_yard_key(KEY_ESCAPE)
+	if yard.duel.state != "idle" or yard.wheel_master.visible:
+		fail_test("交战可退出")
+		return
+	connection.close()
+	print("PASS: 穿越身份、化名、四地路标、NPC 对话、奖励重连与法王交战脱身")
+	get_tree().quit()
 
 
 func walk_for(binding: String, ticks: int) -> void:
@@ -1200,11 +1449,17 @@ func run_review() -> void:
 	if OS.get_cmdline_user_args().has("--duel-preview"):
 		stage = 3
 		start_sparring()
-	for destination in ["trail", "tomb", "market"]:
+	for destination in ["trail", "tomb", "tomb_room", "market"] + Journeys.PLACES.keys():
 		if OS.get_cmdline_user_args().has("--" + destination + "-preview"):
 			stage = 3
 			update_snapshot({"growth": {"scene": destination, "inner": 32, "outer": 20,
 				"power": 52, "elixirs": 0, "can_travel": true}})
+			if destination == "tomb_room":
+				yard.player.position = Vector2(620, 450)
+				yard.update_nearby()
+			elif destination == "market":
+				yard.player.position = Vector2(460, 493)
+				yard.update_nearby()
 	refresh()
 	if not screenshot.is_empty():
 		await get_tree().process_frame

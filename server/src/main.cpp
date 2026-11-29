@@ -217,7 +217,7 @@ private:
         const bool has_intent = request->input.contains("intent");
         const auto intent = field(request->input, "intent", 24);
         if (request->input.size() != (has_intent ? 3u : 2u) || !npc || !message ||
-            (*npc != "instructor" && *npc != "keeper") ||
+            (has_intent && *npc != "instructor" && *npc != "keeper") ||
             (has_intent && (!intent || (*intent != "get_training_status" && *intent != "request_trial_token")))) {
             reactor_.finish(*request, error("invalid_request"));
             return;
@@ -241,8 +241,12 @@ private:
             const auto player = *request->player;
             const auto previous = quest_.replay(player, request->id, request->op, request->input);
             if (previous) return Json{{"previous", *previous}};
-            return Json{{"state", quest_.state(player)}, {"history", quest_.memory(player, *npc)}};
+            return quest_.dialogue_context(player, *npc);
         }, [this, request, chat](std::optional<Json> result, const char* failure) {
+            if (result && result->contains("error")) {
+                complete_chat(request, chat, std::move(*result));
+                return;
+            }
             if (!result || result->contains("previous")) {
                 complete_chat(request, chat, result ? std::move((*result)["previous"]) : error(failure));
                 return;
@@ -251,6 +255,11 @@ private:
             for (const auto& entry : (*result)["history"]) {
                 chat->turn.history.push_back("玩家：" + entry.value("user", ""));
                 chat->turn.history.push_back("NPC：" + entry.value("assistant", ""));
+            }
+            if (result->contains("evidence")) {
+                if (chat->turn.history.size() >= 8)
+                    chat->turn.history.erase(chat->turn.history.begin(), chat->turn.history.begin() + 2);
+                chat->turn.history.push_back("我亲历或获报的事：" + result->at("evidence").get<std::string>());
             }
             agent_turn(request, chat);
         });
@@ -279,7 +288,9 @@ private:
                 database(request, [this, request] { return reply(quest_.state(*request->player)); });
             }
         } else if (request->op == "growth" || request->op == "meditate" ||
-                   request->op == "elixir" || request->op == "travel") {
+                   request->op == "set_name" || request->op == "journey" ||
+                   request->op == "pickup_sword" || request->op == "equip_sword" ||
+                   request->op == "unequip_sword" || request->op == "study_manual" || request->op == "elixir" || request->op == "travel") {
             database(request, [this, request] {
                 return reply(quest_.cultivate(*request->player, request->connection, request->id,
                                               request->op, request->input, request->control.get()));

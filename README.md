@@ -1,41 +1,90 @@
 # 终南山 · 全真学艺
 
-从全真教内院起步的 2D 武侠原型。玩家跟师父和师兄学全真剑法，达标后走出山门，沿驿道前往活死人墓入口或山下市街。Godot 负责行走与切磋，C++ 服务端维护成长、出山和档案，Python Agent 负责师父和守门人的对话及工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
+从全真教内院起步的 2D 武侠原型。玩家穿越成断臂前的杨过，可以在行旅手札填写或修改江湖化名，可随师父和师兄学重阳剑法，也可直接走出山门，沿驿道前往活死人墓或山下市街，也可从市集探访华山、绝情谷、襄阳和桃花岛。Godot 负责行走与切磋，C++ 服务端维护成长、出山和档案，Python Agent 负责当地人物对话、个别见闻和工具调用提议。默认使用离线 Mock，下载源码后可以在本机试玩，无需模型密钥。
 
 [本地运行](#本地运行) · [试玩流程](#试玩流程) · [服务端实现](#服务端实现) · [性能与模型评测](#性能与模型评测) · [验收与复现](#验收与复现)
 
-![全真教内院，师父、两位师兄和南侧山门](docs/frontend-review/play-training.png)
-
 ## 试玩流程
 
-| 玩法 | 操作 |
-|---|---|
-| 拜师与练剑 | 用 **WASD** 或 **方向键**行走，走近师父按 **E** 拜师。靠近师父或清和师兄，在手札中按「左、右、确认式」并提交，每次成功增加 10 外功。初试合格后向师父按 **E** 请帖。师父身边的「查看修习」会在手札给出下一步。 |
-| 内力与灵药 | 在线每秒约增加 1 内力，手札中点「打坐」后加速至三倍，移动可以起身，退出后暂停增长。初始有一枚培元丹，可补 12 点内力。 |
-| 切磋 | 持帖后到内院右侧找明远师兄按 **E** 入场。用 **J** 出招、**K** 格挡、**空格**闪避、**Esc** 退出。 |
-| 出山与返回 | 持试帖且达到内力 30、外功 20，到内院南侧山门按 **E**。下石阶后左往古墓、右往市街，走近路标按 **E**。古墓可验帖，市街可与茶铺掌柜交谈，两处可经驿道返回内院。 |
+**WASD / 方向键**移动，**E** 与附近的人物、物件或路标交互。行旅手札会显示当前可参与的行动，也可以在这里填写江湖化名。
 
-| 院内切磋 | 山门外驿道 |
-|---|---|
-| ![明远师兄切磋，体力、气力和按键提示](docs/frontend-review/play-sparring.png) | ![走下全真山门石阶后选择前往古墓或市街](docs/frontend-review/play-trail.png) |
+### 全真教内院
 
-| 活死人墓入口 | 山下市街 |
-|---|---|
-| ![崖下石门和可以验帖的守门人](docs/frontend-review/play-tomb.png) | ![有临街铺面和行人的北宋风格市街](docs/frontend-review/play-market.png) |
+找师父或清和师兄习练重阳剑法，依次选择左、右、确认式。初试合格可向师父请帖，靠近师父也可查修习进度。兵器架可拾取木剑，随身保留后可以佩戴与卸下。手札可打坐或服培元丹，在线打坐时内力以三倍速增加。
 
-[完整试玩步骤与场景资料](docs/quanzhen-play.md)
+![全真教内院、师兄和兵器架](docs/gameplay/courtyard.png)
+
+与明远师兄切磋时用 **J** 出招、**K** 格挡、**空格**闪避、**Esc** 退出。学会玉女剑式后佩剑普攻可触发剑式，学会华山掌式后可卸剑试招。
+
+![明远师兄切磋和战斗操作](docs/gameplay/sparring.png)
+
+### 山门外驿道
+
+从内院南门出山，走下石阶后左往古墓、右往市集，北侧可回全真教。新档也可以直接远行，试帖用于修习与墓内验帖。
+
+![山门外通往古墓和市集的岔路](docs/gameplay/trail.png)
+
+### 活死人墓
+
+墓外靠近石门按 **E** 进入内室，可从门口沿原路退回驿道。走近内室的小龙女可以交谈、验帖、在寒玉床打坐或研习《玉女心经》。寒玉床打坐以五倍速增长内力，退出后暂停累计。
+
+| 古墓外 | 石室内 |
+| --- | --- |
+| ![古墓入口及推开石门标记](docs/gameplay/tomb-entrance.png) | ![古墓石室中的小龙女与寒玉床](docs/gameplay/tomb-chamber.png) |
+
+### 山下市集
+
+在茶铺歇脚，或接下脚夫的委托，到货架找货单再交给行商。遇到金轮法王可在蓄势期间离开，开战后也可按 **Esc** 脱身。五处出口在街缘，从其他区域返回时会回到对应出口一侧。
+
+| 西侧 | 西北 | 北侧 | 南侧 | 东南 |
+| --- | --- | --- | --- | --- |
+| 回终南山 | 华山驿道 | 绝情谷山路 | 襄阳官道 | 桃花岛渡口 |
+
+![山下市集、街缘出口和赶集的人](docs/gameplay/market.png)
+
+### 华山之巅
+
+可观摩洪七公、欧阳锋出招，再向欧阳锋代演一式，习得华山掌式。初访可遇到两位前辈，重访时也可能只遇见其中一位。
+
+![华山雪脊与洪七公、欧阳锋](docs/gameplay/huashan.png)
+
+### 绝情谷
+
+可扶受伤的旅人离开情花径，再向公孙绿萼询问药径。试图进内院时，公孙止会拦路并记住这次相遇。问得药径后可绕行。
+
+![绝情谷中的旅人、公孙绿萼和内院路标](docs/gameplay/jueqing-valley.png)
+
+### 襄阳城
+
+到郭靖处领药箱，在医棚点验，再交给黄蓉。NPC 的后续对话会依据自己接手的环节回应。
+
+![襄阳城的郭靖、黄蓉和医棚](docs/gameplay/xiangyang.png)
+
+### 桃花岛
+
+从渡口登岛，找艄公问路，查看桃林刻石，再向黄药师说明走法。原路可返回市集。
+
+![桃花岛的桃林、艄公和黄药师](docs/gameplay/peach-island.png)
+
+截图使用项目的 Godot 预览入口渲染。剧情与取景参考见[开放江湖设计稿](docs/open-jianghu-design.md)。
 
 ## 服务端实现
 
 ```text
-Godot ── TCP 长度帧 ── C++ Reactor
-                       ├─ 有界 Agent 队列 ── gRPC/Protobuf ── Python Agent
-                       └─ 独立数据库队列 ── SQLite
+Godot ── TCP 长度帧 ── C++17 Reactor
+                        ├─ 有界 RPC 工作队列 ── gRPC / Protobuf ── Python Agent
+                        └─ 独立数据库队列 ── SQLite
 ```
 
-- **非阻塞网络与任务隔离**。Linux 使用 LT epoll 和 eventfd，Windows 和 macOS 使用 Boost.Asio 接入同一 Reactor。事件循环处理分帧、读写缓冲和截止时间，RPC 与数据库操作由各自的工作线程执行。[Reactor 核心](server/src/reactor_core.cpp)
-- **任务状态和请求重试**。受教、试练和发帖由 C++ 校验。SQLite 在同一事务中保存状态与请求结果，断线后用相同请求 ID 和参数可重放结果，并发请帖只发一张。[任务与持久化](server/src/quest.cpp)
-- **Agent 工具调用与导师**。自由对话向 Python 提供任务状态及同一 NPC 最近四轮对话。Agent 可提议查进度或发试帖，师父界面的明确选项也可触发同一工具。C++ 决定权限和业务结果，并根据档案生成下一步修习指引。[后端协议与模型配置](docs/backend.md) · [模型诊断和设计参考](docs/npc-agent-improvement-plan.md)
+### C++17
+
+- **Reactor 与跨平台 I/O**。Linux 使用 LT epoll 和 eventfd，Windows 和 macOS 使用 Boost.Asio 接入共享 Reactor 核心。核心处理 TCP 长度帧解析、收发缓冲、请求截止时间和非阻塞回写。RPC 与数据库操作交给有界队列，避免慢调用阻塞网络事件循环。[Reactor 核心](server/src/reactor_core.cpp) · [epoll](server/src/reactor.cpp) · [Boost.Asio](server/src/reactor_portable.cpp)
+- **权威状态、事务和重放**。服务端校验场景邻接、修习、传功条件和委托步骤。SQLite 以玩家 ID 区分同名档案，并在事务内保存状态、交付记录和请求结果。断线重发可按请求 ID 重放，换请求 ID 重复交付也只奖励一次。旧库通过版本迁移保留原凭证、试帖和古墓落点。[存档与请求处理](server/src/quest.cpp)
+
+### AI Agent
+
+- **角色提示、局部记忆和结构化决策**。C++ 经 gRPC 把 NPC 标识、最近四轮同角色对话及可知的事件见闻交给 Python，由 Python 加载对应角色设定。Agent 可以生成台词或返回结构化工具提议，模型适配器校验 JSON。不同 NPC 使用各自的见闻，例如公孙绿萼可以听旅人说起获救，公孙止只记得自己拦过内院访客。[角色和离线逻辑](agent/rpc_server.py) · [模型适配](agent/model_adapter.py)
+- **工具权限、事实回复和降级**。Python 可提议查修习进度或发试帖，C++ 再校验发帖权限与资格并生成档案相关指引。手札的明确操作可直接走同一确定性工具流程。模型服务异常时有降级回复，离线 Mock 可完整体验主玩法。[协议与模型配置](docs/backend.md) · [模型诊断](docs/npc-agent-improvement-plan.md)
 
 ## 性能与模型评测
 
@@ -74,6 +123,8 @@ cmake -S server -B build/windows-native -G Ninja "-DCMAKE_CXX_COMPILER=$ucrt/bin
 cmake --build build/windows-native --parallel
 ctest --test-dir build/windows-native --output-on-failure
 ```
+
+Windows MinGW 构建会把服务所需 DLL 复制到可执行文件旁。移动服务时请保留同目录的 DLL。
 
 构建后执行以下三组命令，分别启动离线 Agent、游戏服务和客户端。
 
@@ -181,6 +232,7 @@ CTest 覆盖任务、养成、双窗口连接、场景往返、并发、断线�
 godot --headless --path client -- --quest-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
 godot --headless --path client -- --resume-smoke=17860 "--test-profile=$PWD/build/quest-smoke.token"
 godot --headless --path client -- --training-smoke=17860
+godot --headless --path client -- --journey-smoke=17860 "--test-profile=$PWD/build/journey-smoke.token"
 ```
 
 [全真学艺实现计划与接口](docs/quanzhen-training-plan.md) · [历史交付验收记录](docs/delivery-verification.md) · [源码导览](.tours/new-joiner-zhongnan-local.tour)
@@ -189,4 +241,4 @@ godot --headless --path client -- --training-smoke=17860
 
 - 感谢 [Datawhale 社区、Hello-Agents 作者及贡献者](https://github.com/datawhalechina/hello-agents)。项目的虚拟小镇与 NPC Agent 思路来自[第 15 章《构建赛博小镇》](https://github.com/datawhalechina/hello-agents/blob/main/docs/chapter15/Chapter15-Building-Cyber-Town.md)。原案例的代码和素材可在其[案例目录](https://github.com/datawhalechina/hello-agents/tree/main/code/chapter15/Helloagents-AI-Town)查看。
 - 感谢 [markparticle 与 WebServer 贡献者](https://github.com/markparticle/WebServer)。本项目参考了其 epoll、缓冲区、线程和定时器的设计思路。参考仓库遵循其自身的 Apache-2.0 许可。
-- 院落、门外驿道、古墓入口和市街背景为本项目生成插画，角色由本项目绘制。参考仓库的本地副本和素材保存在 Git 忽略目录。
+- 院落、门外驿道、古墓内外、市街和四处远行场景背景为本项目生成插画，角色由本项目绘制。参考仓库的本地副本和素材保存在 Git 忽略目录。

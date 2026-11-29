@@ -15,7 +15,24 @@ TOOL_NUMBERS = {
     "get_training_status": messages.GET_TRAINING_STATUS,
     "request_trial_token": messages.REQUEST_TRIAL_TOKEN,
 }
-NPC_ROLES = {"instructor": "终南山练武坪的教习", "keeper": "活死人墓的守墓人"}
+JOURNEY_NPCS = {
+    "hong": ("北丐洪七公，直率，爱美食，重悟性", "杨过，且看老叫花子再使一遍。"),
+    "ouyang": ("西毒欧阳锋，视杨过为义子，执着武学", "孩儿，刚才那招，你能复演几分？"),
+    "valley_guest": ("绝情谷情花径旁的伤者", "脚下小心，那些花上有刺。"),
+    "gongsun": ("公孙绿萼，怜悯伤者，知道谷中药径", "陌生人要进谷，先从庄门问路。"),
+    "guzhu": ("公孙止，待客讲礼，戒备陌生人", "庄中深处有私宅，请止步。"),
+    "guo": ("郭靖，认得杨过，一心护城", "过儿，医棚还缺药，你可愿搭把手？"),
+    "huang": ("黄蓉，认得杨过，负责药棚交接", "过儿，若带了药箱，请交到我手里。"),
+    "boatman": ("桃花岛渡口艄公，只熟悉沿岸路标", "听潮找岸，见刻石再转向桃林。"),
+    "yaoshi": ("黄药师，重见识，讨厌照本宣科", "你若记得怎么进来的，说给我听。"),
+    "porter": ("山下市集脚夫，惦记遗失的货单", "少侠，摊后的行商正在找一张货单。"),
+    "merchant": ("山下市集行商，需要找回货单", "货对不上账，得先找到那张单子。"),
+}
+NPC_ROLES = {
+    "instructor": "终南山练武坪的教习，知道玩家在江湖中的身份是杨过",
+    "keeper": "古墓派小龙女，认得杨过，话少，只知道古墓中亲历或获报的事",
+    **{name: profile[0] for name, profile in JOURNEY_NPCS.items()},
+}
 
 
 def byte_size(text):
@@ -30,6 +47,13 @@ def decide(turn):
     if turn.npc == "probe":
         return {"reply": "山门通信正常。"}
 
+    if turn.npc in JOURNEY_NPCS:
+        event = next((line.partition("：")[2] for line in reversed(turn.history)
+                      if line.startswith("我亲历或获报的事：")), "")
+        previous = next((line for line in reversed(turn.history) if line.startswith("玩家：")), "")
+        if previous and any(word in turn.message for word in ("记得", "刚才", "回忆")):
+            return {"reply": "刚才你说：" + previous.partition("：")[2].encode("utf-8")[:960].decode("utf-8", errors="ignore")}
+        return {"reply": event or JOURNEY_NPCS[turn.npc][1]}
     if turn.HasField("tool_result"):
         result = turn.tool_result
         if result.tool == messages.REQUEST_TRIAL_TOKEN:
@@ -51,8 +75,8 @@ def decide(turn):
         return {"tool": messages.GET_TRAINING_STATUS}
     if turn.npc == "keeper":
         if turn.quest_state == "tomb_verified":
-            return {"reply": "试帖已经验过。石门今日闭着，可在这里歇歇。"}
-        return {"reply": "这是活死人墓的墓口。请先出示你的试帖。"}
+            return {"reply": "试帖已经验过。你可在寒玉床上调息。"}
+        return {"reply": "过儿，到我身旁来。你可在寒玉床调息，也可研习玉女心经。"}
     return {"reply": "欢迎来到终南山练武坪。请随我练习。"}
 
 

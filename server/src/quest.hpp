@@ -25,6 +25,7 @@ public:
     Json guest(RequestControl* control = nullptr);
     std::optional<std::int64_t> resume(const std::string& token);
     Json state(std::int64_t player);
+    Json dialogue_context(std::int64_t player, const std::string& npc);
     Json memory(std::int64_t player, const std::string& npc);
     bool record_probe(const std::string& id, const std::string& reply, RequestControl* control = nullptr);
 
