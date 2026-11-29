@@ -1,0 +1,14 @@
+终南山 · Windows x64 本地试玩
+
+把整个 ZIP 解压到可写目录，然后双击 Play.exe。默认用离线 NPC Agent。
+退出游戏会关闭随包运行的服务。存档在解压目录下 .local/play/save/。
+换新版前可一起备份这一目录中的 world.sqlite3 和 guest.token。
+
+WASD 或方向键移动，E 交互。切磋用 J 出招、K 格挡、空格闪避、Esc 退出。
+
+如需自己的模型服务，在 PowerShell 中运行 .\Play.exe --model，
+按提示输入 OpenAI 兼容 API 地址、模型名和 API 密钥。密钥隐藏输入。
+配置后，自由对话与近期上下文会发送给指定的服务。
+
+运行本地自检可在 PowerShell 中执行 .\Play.exe --verify。
+此包用于本地验证。第三方运行库许可随包附在 third-party/ 和 runtime/。
