@@ -6,7 +6,7 @@
 
 ## Windows 试玩包
 
-从 [GitHub Release v0.2.2](https://github.com/yuexihuanchen/jianghu-agent-town/releases/tag/v0.2.2) 下载 `Jianghu-Windows-x64-local-preview.zip`，将整个 ZIP 解压到可写目录，双击 `Play.exe`。包内带有游戏客户端、C++ 服务、Python Agent 和中文字体。Release 中附有同名 SHA-256 校验文件。
+从 [GitHub Release v0.2.3](https://github.com/yuexihuanchen/jianghu-agent-town/releases/tag/v0.2.3) 下载 `Jianghu-Windows-x64-tls-fix.zip`，将整个 ZIP 解压到可写目录，双击 `Play.exe`。包内带有游戏客户端、C++ 服务、Python Agent 和中文字体。Release 中附有同名 SHA-256 校验文件。
 
 默认离线试玩，走近师兄或场景路标后按 **E**。可以从全真教练剑、切磋，也可以直接出山探访古墓、市集及各地。各区域介绍与实机截图见下文。退出游戏后后台进程会自动关闭，存档位于解压目录下的 `.local/play/save/`。
 
